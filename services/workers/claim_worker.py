@@ -17,46 +17,69 @@ def run_claim_worker(
     start_t = time.time()
 
     try:
-        claims = []
-        factual_claims = []
-        contradictions = []
-        insights = []
+        if (
+            not raw_analysis
+            or not isinstance(raw_analysis, dict)
+            or "error" in raw_analysis
+            or raw_analysis.get("_ai_failed")
+        ):
+            return WorkerResult(
+                module="claims",
+                success=False,
+                error="Claims extraction unavailable (upstream AI analysis failed)",
+                is_essential=False,
+                execution_time=time.time() - start_t
+            )
 
-        if raw_analysis and isinstance(raw_analysis, dict):
-            claims = raw_analysis.get("claims", [])
-            if not claims and "key_takeaways" in raw_analysis:
-                claims = raw_analysis.get("key_takeaways", [])
-            factual_claims = raw_analysis.get("factual_claims") or claims
-            contradictions = raw_analysis.get("contradictions", [])
-            insights = raw_analysis.get("insights", [])
+        claims = raw_analysis.get("claims", [])
+        if not claims and "key_takeaways" in raw_analysis:
+            claims = raw_analysis.get("key_takeaways", [])
+        factual_claims = raw_analysis.get("factual_claims") or claims
+        contradictions = raw_analysis.get("contradictions", [])
+        insights = raw_analysis.get("insights", [])
 
         dur_sec = 7200
         author = ""
+        is_synthesized = bool(raw_analysis.get("_is_synthesized"))
         if metadata and isinstance(metadata, dict):
             dur_sec = metadata.get("duration_seconds", 7200)
             author = metadata.get("author", "")
+            is_synthesized = is_synthesized or bool(metadata.get("is_synthesized"))
 
+        import inspect
         from services.verification_service import verify_grounded_claims, verify_grounded_insights, classify_contradictions
 
-        grounded_claims, v_stats = verify_grounded_claims(
+        def _call_compat(fn, **kwargs):
+            sig = inspect.signature(fn)
+            filtered = {k: v for k, v in kwargs.items() if k in sig.parameters}
+            return fn(**filtered)
+
+        grounded_claims, v_stats = _call_compat(
+            verify_grounded_claims,
             claims=claims,
             transcript_segments=segments or [],
             max_duration=dur_sec,
-            channel_author=author
+            channel_author=author,
+            is_synthesized_transcript=is_synthesized,
         )
 
         grounded_insights = []
         if insights:
-            grounded_insights, _ = verify_grounded_insights(
+            grounded_insights, _ = _call_compat(
+                verify_grounded_insights,
                 insights=insights,
                 transcript_segments=segments or [],
                 max_duration=dur_sec,
-                channel_author=author
+                channel_author=author,
+                is_synthesized_transcript=is_synthesized,
             )
 
-        classified_contradictions = classify_contradictions(
+        classified_contradictions = _call_compat(
+            classify_contradictions,
             contradictions=contradictions,
-            transcript_segments=segments or []
+            transcript_segments=segments or [],
+            max_duration=dur_sec,
+            is_synthesized_transcript=is_synthesized,
         )
 
         data = {

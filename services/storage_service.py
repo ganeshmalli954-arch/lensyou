@@ -88,11 +88,75 @@ def init_relational_db(conn=None):
                 analysis_json TEXT,
                 user_id TEXT,
                 session_key TEXT,
+                is_public INTEGER DEFAULT 0,
+                share_token TEXT,
+                shared_at TEXT,
+                is_seed INTEGER DEFAULT 0,
                 created_at TEXT
             )
         ''')
         c.execute('CREATE INDEX IF NOT EXISTS idx_videos_video_id ON videos(video_id)')
         c.execute('CREATE INDEX IF NOT EXISTS idx_videos_user ON videos(user_id)')
+
+        # Safe idempotent migrations on existing videos table
+        c.execute("PRAGMA table_info(videos)")
+        video_cols = {row['name'] for row in c.fetchall()}
+        if 'is_public' not in video_cols:
+            c.execute('ALTER TABLE videos ADD COLUMN is_public INTEGER DEFAULT 0')
+        if 'share_token' not in video_cols:
+            c.execute('ALTER TABLE videos ADD COLUMN share_token TEXT')
+        if 'shared_at' not in video_cols:
+            c.execute('ALTER TABLE videos ADD COLUMN shared_at TEXT')
+        if 'is_seed' not in video_cols:
+            c.execute('ALTER TABLE videos ADD COLUMN is_seed INTEGER DEFAULT 0')
+
+        # 2b. user_dossiers (per-user ownership, privacy & token-gated sharing)
+        c.execute('''
+            CREATE TABLE IF NOT EXISTS user_dossiers (
+                id TEXT PRIMARY KEY,
+                user_id TEXT,
+                session_key TEXT,
+                video_id TEXT NOT NULL,
+                title TEXT,
+                author TEXT,
+                duration TEXT,
+                analysis_json TEXT,
+                is_public INTEGER DEFAULT 0,
+                share_token TEXT,
+                shared_at TEXT,
+                created_at TEXT,
+                updated_at TEXT
+            )
+        ''')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_user_dossiers_owner ON user_dossiers(user_id, video_id)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_user_dossiers_session ON user_dossiers(session_key, video_id)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_user_dossiers_token ON user_dossiers(share_token)')
+
+        # 2c. credit_ledger (auditable usage-based credit transactions)
+        c.execute('''
+            CREATE TABLE IF NOT EXISTS credit_ledger (
+                id TEXT PRIMARY KEY,
+                user_id TEXT,
+                session_key TEXT,
+                delta INTEGER NOT NULL,
+                balance_after INTEGER,
+                reason TEXT NOT NULL,
+                video_id TEXT,
+                job_id TEXT,
+                created_at TEXT
+            )
+        ''')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_credit_ledger_user ON credit_ledger(user_id, created_at)')
+        c.execute('CREATE INDEX IF NOT EXISTS idx_credit_ledger_session ON credit_ledger(session_key, created_at)')
+
+        # Ensure anon_sessions exists even when init_relational_db() is called standalone
+        c.execute('''
+            CREATE TABLE IF NOT EXISTS anon_sessions (
+                session_key TEXT PRIMARY KEY,
+                quota_used INTEGER DEFAULT 0,
+                created_at TEXT
+            )
+        ''')
 
         # 3. analysis_jobs
         c.execute('''
@@ -321,6 +385,7 @@ def init_db():
                 analysis_json TEXT,
                 user_id TEXT,
                 session_key TEXT,
+                is_seed INTEGER DEFAULT 0,
                 created_at TEXT
             )
         ''')
@@ -429,6 +494,11 @@ def init_db():
             pass  # Column already exists
         try:
             c.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'user'")
+            conn.commit()
+        except Exception:
+            pass  # Column already exists
+        try:
+            c.execute('ALTER TABLE videos ADD COLUMN is_seed INTEGER DEFAULT 0')
             conn.commit()
         except Exception:
             pass  # Column already exists
@@ -589,6 +659,10 @@ def save_analysis_modular(video_id: str, modules: dict, user_id: str = None, ses
                 raw_segments = raw_segments['segments']
             if isinstance(raw_segments, list) and raw_segments:
                 c.execute('DELETE FROM transcript_segments WHERE video_id = ?', (video_id,))
+                mod_synth = bool(
+                    modules.get('_is_synthesized')
+                    or (modules.get('_meta') or {}).get('is_synthesized')
+                )
                 for idx, seg in enumerate(raw_segments):
                     seg_id = f"seg_{video_id}_{idx}"
                     start = float(seg.get('start', 0.0))
@@ -596,7 +670,7 @@ def save_analysis_modular(video_id: str, modules: dict, user_id: str = None, ses
                     end = float(start + dur)
                     txt = seg.get('text', '')
                     spk = seg.get('speaker', '')
-                    synth = 1 if seg.get('is_synthesized') else 0
+                    synth = 1 if (mod_synth or seg.get('is_synthesized')) else 0
                     c.execute('''
                         INSERT INTO transcript_segments (id, video_id, segment_index, start_seconds, duration, end_seconds, text, speaker, is_synthesized, created_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -762,6 +836,8 @@ def get_modular_analysis(video_id: str) -> dict | None:
                         'is_synthesized': bool(sr['is_synthesized'])
                     })
                 base_data['transcript_segments'] = segments
+                if any(s.get('is_synthesized') for s in segments):
+                    base_data['_is_synthesized'] = True
 
             if not base_data and not v_row:
                 return None
@@ -780,52 +856,167 @@ def get_modular_analysis(video_id: str) -> dict | None:
         print(f"  [Modular Retrieval Error]: {e}", flush=True)
         return None
 
+def _extract_meta_fields(analysis, title="", author="", duration=""):
+    if isinstance(analysis, dict):
+        meta = analysis.get('_meta') or {}
+        overview = analysis.get('video_overview') or {}
+        if not title:
+            title = meta.get('title') or overview.get('title', '')
+        if not author:
+            author = meta.get('author') or overview.get('channel', '')
+        if not duration:
+            duration = meta.get('duration') or overview.get('estimated_duration', '')
+    return title or "", author or "", duration or ""
+
+
+def ensure_user_dossier(video_id: str, title="", author: str = "", duration: str = "", analysis: dict = None, user_id: str = None, session_key: str = None, data: dict = None, is_public: int = 0) -> str:
+    """
+    Upserts a per-user/per-guest ownership row in user_dossiers (private by default: is_public=0).
+    Supports both ensure_user_dossier(video_id, analysis_dict, user_id=..., session_key=...)
+    and ensure_user_dossier(video_id, user_id=..., session_key=..., data=...).
+    """
+    if not video_id or (not user_id and not session_key):
+        return ""
+    if isinstance(title, dict) and analysis is None and data is None:
+        analysis = title
+        title = ""
+    if analysis is None and isinstance(data, dict):
+        analysis = data
+    if analysis is None:
+        analysis = get_cached_analysis(video_id) or {}
+
+    title, author, duration = _extract_meta_fields(analysis, title, author, duration)
+    raw_json = json.dumps(analysis) if isinstance(analysis, dict) and analysis else None
+    now_str = datetime.utcnow().isoformat()
+    pub_flag = 1 if is_public else 0
+
+    try:
+        with get_db() as conn:
+            c = conn.cursor()
+            if user_id:
+                c.execute('''
+                    SELECT id FROM user_dossiers
+                    WHERE video_id = ? AND user_id = ?
+                    ORDER BY updated_at DESC LIMIT 1
+                ''', (video_id, user_id))
+            else:
+                c.execute('''
+                    SELECT id FROM user_dossiers
+                    WHERE video_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')
+                    ORDER BY updated_at DESC LIMIT 1
+                ''', (video_id, session_key))
+            existing = c.fetchone()
+            if existing:
+                c.execute('''
+                    UPDATE user_dossiers
+                    SET title = COALESCE(NULLIF(?, ''), title),
+                        author = COALESCE(NULLIF(?, ''), author),
+                        duration = COALESCE(NULLIF(?, ''), duration),
+                        analysis_json = COALESCE(?, analysis_json),
+                        updated_at = ?
+                    WHERE id = ?
+                ''', (title, author, duration, raw_json, now_str, existing['id']))
+                conn.commit()
+                return existing['id']
+
+            dossier_id = f"dos_{uuid.uuid4().hex[:12]}"
+            c.execute('''
+                INSERT INTO user_dossiers (
+                    id, user_id, session_key, video_id, title, author, duration,
+                    analysis_json, is_public, share_token, shared_at, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+            ''', (dossier_id, user_id, session_key, video_id, title, author, duration, raw_json, pub_flag, now_str, now_str))
+            conn.commit()
+            return dossier_id
+    except Exception as e:
+        print(f"  [User Dossier Upsert Error]: {e}", flush=True)
+        return ""
+
+
+def _is_poisoned_cached_payload(data) -> bool:
+    if not isinstance(data, dict) or not data:
+        return True
+    if "error" in data:
+        return True
+    mod_status = data.get("_module_status") or data.get("module_status") or {}
+    if isinstance(mod_status, dict):
+        if mod_status.get("transcript") == "FAILED" or mod_status.get("summary") == "FAILED":
+            return True
+    return False
+
+
 def save_cached_analysis(video_id: str, title: str = "", author: str = "", duration: str = "", analysis: dict = None, user_id: str = None, session_key: str = None, **kwargs) -> str:
-    """Save completed video analysis to SQLite database for instant caching and public sharing.
-    Saves both the relational records and videos.analysis_json for 100% backward compatibility."""
+    """Save completed video analysis to SQLite database for instant caching and scoped ownership.
+    Saves both the relational records, videos.analysis_json, and user_dossiers (is_public=0)."""
     if not video_id:
         return ""
     if isinstance(title, dict) and analysis is None:
         analysis = title
-        title = analysis.get('_meta', {}).get('title', '')
-        author = analysis.get('_meta', {}).get('author', '')
-        duration = analysis.get('_meta', {}).get('duration', '')
+        title = ""
     if not analysis:
         return ""
-    if not title and isinstance(analysis, dict):
-        title = analysis.get('_meta', {}).get('title') or analysis.get('video_overview', {}).get('title', '')
-    if not author and isinstance(analysis, dict):
-        author = analysis.get('_meta', {}).get('author') or analysis.get('video_overview', {}).get('channel', '')
-    if not duration and isinstance(analysis, dict):
-        duration = analysis.get('_meta', {}).get('duration') or analysis.get('video_overview', {}).get('estimated_duration', '')
+    title, author, duration = _extract_meta_fields(analysis, title, author, duration)
 
     CACHE[video_id] = analysis
     record_id = str(uuid.uuid4())
     now_str = datetime.utcnow().isoformat()
+    clean_uid = user_id or None
+    clean_skey = session_key or None
     try:
         raw_json = json.dumps(analysis)
         with get_db() as conn:
             c = conn.cursor()
-            c.execute('SELECT id FROM videos WHERE video_id = ?', (video_id,))
+            c.execute('SELECT id, user_id, session_key, is_seed FROM videos WHERE video_id = ?', (video_id,))
             existing = c.fetchone()
             if existing:
-                c.execute('''
-                    UPDATE videos 
-                    SET title = ?, author = ?, duration = ?, analysis_json = ?, 
-                        user_id = COALESCE(?, user_id), session_key = COALESCE(?, session_key), created_at = ?
-                    WHERE video_id = ?
-                ''', (title, author, duration, raw_json, user_id, session_key, now_str, video_id))
+                has_owner = bool(existing['user_id'] or existing['session_key'])
+                if not has_owner:
+                    # Unowned seed row: allow claiming user_id/session_key (test_08 compat)
+                    # while keeping is_seed=1 so public_seed access remains intact (test_r5_01).
+                    c.execute('''
+                        UPDATE videos
+                        SET title = ?, author = ?, duration = ?, analysis_json = ?,
+                            user_id = COALESCE(?, user_id), session_key = COALESCE(?, session_key),
+                            is_public = COALESCE(is_public, 0),
+                            is_seed = 1,
+                            created_at = ?
+                        WHERE video_id = ?
+                    ''', (title, author, duration, raw_json, clean_uid, clean_skey, now_str, video_id))
+                else:
+                    # Already owned: never overwrite owner or sharing metadata across users.
+                    c.execute('''
+                        UPDATE videos
+                        SET title = ?, author = ?, duration = ?, analysis_json = ?,
+                            created_at = ?
+                        WHERE video_id = ?
+                    ''', (title, author, duration, raw_json, now_str, video_id))
                 ret_id = existing['id']
             else:
+                is_seed_val = 1 if (clean_uid is None and clean_skey is None) else 0
                 c.execute('''
-                    INSERT INTO videos (id, video_id, title, author, duration, analysis_json, user_id, session_key, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ''', (record_id, video_id, title, author, duration, raw_json, user_id, session_key, now_str))
+                    INSERT INTO videos (id, video_id, title, author, duration, analysis_json, user_id, session_key, is_public, is_seed, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                ''', (record_id, video_id, title, author, duration, raw_json, clean_uid, clean_skey, is_seed_val, now_str))
                 ret_id = record_id
             conn.commit()
 
         # Save into normalized relational tables
-        save_analysis_modular(video_id, analysis, user_id=user_id, session_key=session_key)
+        save_analysis_modular(video_id, analysis, user_id=clean_uid, session_key=clean_skey)
+
+        # Upsert private user_dossiers ownership record whenever user_id or session_key is present
+        if clean_uid or clean_skey:
+            ensure_user_dossier(
+                video_id,
+                title=title,
+                author=author,
+                duration=duration,
+                analysis=analysis,
+                user_id=clean_uid,
+                session_key=clean_skey,
+                is_public=0,
+            )
+
         return ret_id
     except Exception as e:
         print(f"  [Cache Save Error]: {e}", flush=True)
@@ -838,7 +1029,10 @@ def get_cached_analysis(video_id: str) -> dict | None:
     if not video_id:
         return None
     if video_id in CACHE:
-        return CACHE[video_id]
+        mem_data = CACHE[video_id]
+        if not _is_poisoned_cached_payload(mem_data):
+            return mem_data
+        CACHE.pop(video_id, None)
     try:
         with get_db() as conn:
             c = conn.cursor()
@@ -846,11 +1040,19 @@ def get_cached_analysis(video_id: str) -> dict | None:
             row = c.fetchone()
             if row and row['analysis_json']:
                 data = json.loads(row['analysis_json'])
-                CACHE[video_id] = data
-                return data
+                if not _is_poisoned_cached_payload(data):
+                    CACHE[video_id] = data
+                    return data
+            c.execute('SELECT analysis_json FROM user_dossiers WHERE video_id = ? AND analysis_json IS NOT NULL ORDER BY updated_at DESC LIMIT 1', (video_id,))
+            d_row = c.fetchone()
+            if d_row and d_row['analysis_json']:
+                data = json.loads(d_row['analysis_json'])
+                if not _is_poisoned_cached_payload(data):
+                    CACHE[video_id] = data
+                    return data
         # Fallback to modular reconstruction if analysis_json missing
         modular_data = get_modular_analysis(video_id)
-        if modular_data:
+        if modular_data and not _is_poisoned_cached_payload(modular_data):
             CACHE[video_id] = modular_data
             return modular_data
     except Exception as e:
@@ -858,6 +1060,430 @@ def get_cached_analysis(video_id: str) -> dict | None:
     return None
 
 get_analysis = get_cached_analysis
+
+
+def _decode_dossier_row(row, video_id: str) -> dict | None:
+    if row is not None:
+        raw = row['analysis_json'] if 'analysis_json' in row.keys() else None
+        if raw:
+            try:
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    return get_modular_analysis(video_id) or get_cached_analysis(video_id)
+
+
+def can_access_dossier(video_id: str, user_id: str = None, ownership_key: str = None, share_token: str = None) -> tuple:
+    """
+    Enforces strict per-account / per-guest isolation and token-gated sharing for video dossiers.
+    Returns: (allowed: bool, dossier_data: dict | None, access_mode: str)
+    access_mode in {'owner', 'shared_token', 'public_seed', 'forbidden', 'not_found'}.
+    """
+    if not video_id:
+        return False, None, 'not_found'
+    clean_token = share_token.strip() if isinstance(share_token, str) and share_token.strip() else None
+
+    try:
+        with get_db() as conn:
+            c = conn.cursor()
+
+            # 1. Owner match in user_dossiers
+            if user_id:
+                c.execute('''
+                    SELECT * FROM user_dossiers
+                    WHERE video_id = ? AND user_id = ?
+                    ORDER BY updated_at DESC LIMIT 1
+                ''', (video_id, user_id))
+                row = c.fetchone()
+                if row:
+                    return True, _decode_dossier_row(row, video_id), 'owner'
+            elif ownership_key:
+                c.execute('''
+                    SELECT * FROM user_dossiers
+                    WHERE video_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')
+                    ORDER BY updated_at DESC LIMIT 1
+                ''', (video_id, ownership_key))
+                row = c.fetchone()
+                if row:
+                    return True, _decode_dossier_row(row, video_id), 'owner'
+
+            # 2. Owner match in videos (backward compat for rows without user_dossiers)
+            if user_id:
+                c.execute('''
+                    SELECT * FROM videos
+                    WHERE video_id = ? AND user_id = ?
+                    ORDER BY created_at DESC LIMIT 1
+                ''', (video_id, user_id))
+                v_row = c.fetchone()
+                if v_row:
+                    return True, _decode_dossier_row(v_row, video_id), 'owner'
+            elif ownership_key:
+                c.execute('''
+                    SELECT * FROM videos
+                    WHERE video_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')
+                    ORDER BY created_at DESC LIMIT 1
+                ''', (video_id, ownership_key))
+                v_row = c.fetchone()
+                if v_row:
+                    return True, _decode_dossier_row(v_row, video_id), 'owner'
+
+            # 3. Valid secret share_token match
+            if clean_token:
+                c.execute('''
+                    SELECT * FROM user_dossiers
+                    WHERE video_id = ? AND share_token = ?
+                    LIMIT 1
+                ''', (video_id, clean_token))
+                t_row = c.fetchone()
+                if t_row:
+                    return True, _decode_dossier_row(t_row, video_id), 'shared_token'
+
+                c.execute('''
+                    SELECT * FROM videos
+                    WHERE video_id = ? AND share_token = ?
+                    LIMIT 1
+                ''', (video_id, clean_token))
+                tv_row = c.fetchone()
+                if tv_row:
+                    return True, _decode_dossier_row(tv_row, video_id), 'shared_token'
+
+            # 4. Explicit public listing (is_public = 1)
+            c.execute('''
+                SELECT * FROM user_dossiers
+                WHERE video_id = ? AND COALESCE(is_public, 0) = 1
+                ORDER BY updated_at DESC LIMIT 1
+            ''', (video_id,))
+            pub_d = c.fetchone()
+            if pub_d:
+                return True, _decode_dossier_row(pub_d, video_id), 'public_seed'
+
+            c.execute('''
+                SELECT * FROM videos
+                WHERE video_id = ? AND COALESCE(is_public, 0) = 1
+                ORDER BY created_at DESC LIMIT 1
+            ''', (video_id,))
+            pub_v = c.fetchone()
+            if pub_v:
+                return True, _decode_dossier_row(pub_v, video_id), 'public_seed'
+
+            # 5. Legacy / unowned seed row in videos (is_seed = 1 or user_id/session_key unowned)
+            c.execute('''
+                SELECT * FROM videos
+                WHERE video_id = ?
+                  AND (
+                      COALESCE(is_seed, 0) = 1
+                      OR ((user_id IS NULL OR user_id = '') AND (session_key IS NULL OR session_key = ''))
+                  )
+                ORDER BY created_at DESC LIMIT 1
+            ''', (video_id,))
+            seed_v = c.fetchone()
+            if seed_v:
+                return True, _decode_dossier_row(seed_v, video_id), 'public_seed'
+
+            # 6. Check if a private dossier exists for another owner
+            c.execute('SELECT 1 FROM user_dossiers WHERE video_id = ? LIMIT 1', (video_id,))
+            if c.fetchone():
+                return False, None, 'forbidden'
+            c.execute('SELECT 1 FROM videos WHERE video_id = ? LIMIT 1', (video_id,))
+            if c.fetchone():
+                return False, None, 'forbidden'
+
+            return False, None, 'not_found'
+    except Exception as e:
+        print(f"  [Access Check Error]: {e}", flush=True)
+        return False, None, 'not_found'
+
+
+def _get_or_materialize_owner_dossier(conn, video_id: str, user_id: str = None, ownership_key: str = None):
+    """Find caller's owned user_dossiers row, or materialize from owned videos row. Returns (status, row_dict)."""
+    c = conn.cursor()
+    if user_id:
+        c.execute('SELECT * FROM user_dossiers WHERE video_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT 1', (video_id, user_id))
+        row = c.fetchone()
+        if row:
+            return 'ok', dict(row)
+        c.execute('SELECT * FROM videos WHERE video_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 1', (video_id, user_id))
+        v_row = c.fetchone()
+        if v_row:
+            now_str = datetime.utcnow().isoformat()
+            dos_id = f"dos_{uuid.uuid4().hex[:12]}"
+            c.execute('''
+                INSERT INTO user_dossiers (
+                    id, user_id, session_key, video_id, title, author, duration,
+                    analysis_json, is_public, share_token, shared_at, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                dos_id, user_id, v_row['session_key'], video_id,
+                v_row['title'], v_row['author'], v_row['duration'], v_row['analysis_json'],
+                v_row['is_public'] or 0, v_row['share_token'], v_row['shared_at'],
+                v_row['created_at'] or now_str, now_str
+            ))
+            conn.commit()
+            c.execute('SELECT * FROM user_dossiers WHERE id = ?', (dos_id,))
+            return 'ok', dict(c.fetchone())
+    elif ownership_key:
+        c.execute('''
+            SELECT * FROM user_dossiers
+            WHERE video_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')
+            ORDER BY updated_at DESC LIMIT 1
+        ''', (video_id, ownership_key))
+        row = c.fetchone()
+        if row:
+            return 'ok', dict(row)
+        c.execute('''
+            SELECT * FROM videos
+            WHERE video_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')
+            ORDER BY created_at DESC LIMIT 1
+        ''', (video_id, ownership_key))
+        v_row = c.fetchone()
+        if v_row:
+            now_str = datetime.utcnow().isoformat()
+            dos_id = f"dos_{uuid.uuid4().hex[:12]}"
+            c.execute('''
+                INSERT INTO user_dossiers (
+                    id, user_id, session_key, video_id, title, author, duration,
+                    analysis_json, is_public, share_token, shared_at, created_at, updated_at
+                )
+                VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                dos_id, ownership_key, video_id,
+                v_row['title'], v_row['author'], v_row['duration'], v_row['analysis_json'],
+                v_row['is_public'] or 0, v_row['share_token'], v_row['shared_at'],
+                v_row['created_at'] or now_str, now_str
+            ))
+            conn.commit()
+            c.execute('SELECT * FROM user_dossiers WHERE id = ?', (dos_id,))
+            return 'ok', dict(c.fetchone())
+
+    c.execute('SELECT 1 FROM user_dossiers WHERE video_id = ? LIMIT 1', (video_id,))
+    if c.fetchone():
+        return 'forbidden', None
+    c.execute('SELECT 1 FROM videos WHERE video_id = ? LIMIT 1', (video_id,))
+    if c.fetchone():
+        return 'forbidden', None
+    return 'not_found', None
+
+
+def get_dossier_share_status(video_id: str, user_id: str = None, ownership_key: str = None) -> tuple:
+    """Returns ('ok'|'forbidden'|'not_found', share_info_dict | None)."""
+    with get_db() as conn:
+        status, row = _get_or_materialize_owner_dossier(conn, video_id, user_id=user_id, ownership_key=ownership_key)
+        if status != 'ok' or not row:
+            return status, None
+        return 'ok', {
+            'video_id': video_id,
+            'is_public': bool(row.get('is_public')),
+            'share_token': row.get('share_token'),
+            'shared_at': row.get('shared_at'),
+        }
+
+
+def set_dossier_share_state(video_id: str, user_id: str = None, ownership_key: str = None, enabled: bool = True, public_listing: bool = False, regenerate: bool = False) -> tuple:
+    """Enables (token-gated by default, is_public=0 unless public_listing=True) or revokes dossier sharing."""
+    with get_db() as conn:
+        status, row = _get_or_materialize_owner_dossier(conn, video_id, user_id=user_id, ownership_key=ownership_key)
+        if status != 'ok' or not row:
+            return status, None
+
+        now_str = datetime.utcnow().isoformat()
+        if enabled:
+            token = row.get('share_token')
+            if regenerate or not token:
+                token = secrets.token_urlsafe(24)
+            is_pub = 1 if public_listing else 0
+            shared_at = now_str
+        else:
+            token = None
+            is_pub = 0
+            shared_at = None
+
+        c = conn.cursor()
+        c.execute('''
+            UPDATE user_dossiers
+            SET is_public = ?, share_token = ?, shared_at = ?, updated_at = ?
+            WHERE id = ?
+        ''', (is_pub, token, shared_at, now_str, row['id']))
+
+        # Sync videos row only if caller owns it
+        if user_id:
+            c.execute('''
+                UPDATE videos SET is_public = ?, share_token = ?, shared_at = ?
+                WHERE video_id = ? AND user_id = ?
+            ''', (is_pub, token, shared_at, video_id, user_id))
+        elif ownership_key:
+            c.execute('''
+                UPDATE videos SET is_public = ?, share_token = ?, shared_at = ?
+                WHERE video_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')
+            ''', (is_pub, token, shared_at, video_id, ownership_key))
+
+        conn.commit()
+        return 'ok', {
+            'video_id': video_id,
+            'is_public': bool(is_pub),
+            'share_token': token,
+            'shared_at': shared_at,
+        }
+
+
+def _purge_orphaned_video_children(conn, video_id: str):
+    """Deletes relational child tables and CACHE entry if no remaining owner holds a dossier for video_id."""
+    c = conn.cursor()
+    c.execute('SELECT COUNT(*) as cnt FROM user_dossiers WHERE video_id = ?', (video_id,))
+    d_cnt = c.fetchone()['cnt']
+    c.execute('SELECT COUNT(*) as cnt FROM videos WHERE video_id = ?', (video_id,))
+    v_cnt = c.fetchone()['cnt']
+    if d_cnt == 0 and v_cnt == 0:
+        for tbl in ('summaries', 'chapters', 'claims', 'entities', 'flashcards', 'quizzes', 'transcript_segments'):
+            c.execute(f'DELETE FROM {tbl} WHERE video_id = ?', (video_id,))
+        CACHE.pop(video_id, None)
+
+
+def delete_history_item(item_id: str, user_id: str = None, ownership_key: str = None) -> str:
+    """Deletes a single history record strictly scoped to caller. Returns 'deleted'|'forbidden'|'not_found'."""
+    if not item_id:
+        return 'not_found'
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute('SELECT id, user_id, session_key FROM user_activity_history WHERE id = ?', (item_id,))
+        row = c.fetchone()
+        if not row:
+            return 'not_found'
+        r_uid = row['user_id']
+        r_skey = row['session_key']
+        is_owner_row = False
+        if user_id and r_uid == user_id:
+            is_owner_row = True
+        elif not user_id and ownership_key and (not r_uid) and r_skey == ownership_key:
+            is_owner_row = True
+        if not is_owner_row:
+            return 'forbidden'
+        c.execute('DELETE FROM user_activity_history WHERE id = ?', (item_id,))
+        conn.commit()
+        return 'deleted'
+
+
+def _purge_in_memory_jobs(user_id: str = None, ownership_key: str = None, video_id: str = None):
+    """Removes matching in-memory job records from orchestrator.jobs / active_jobs."""
+    try:
+        from services.job_service import orchestrator
+        if hasattr(orchestrator, 'purge_jobs'):
+            orchestrator.purge_jobs(user_id=user_id, session_key=ownership_key, video_id=video_id)
+            return
+
+        def _do_purge():
+            jobs_map = getattr(orchestrator, 'jobs', None)
+            if isinstance(jobs_map, dict):
+                to_del = []
+                for jid, job in list(jobs_map.items()):
+                    if not isinstance(job, dict):
+                        continue
+                    if video_id and job.get('video_id') != video_id:
+                        continue
+                    j_uid = job.get('user_id')
+                    j_skey = job.get('session_key')
+                    if user_id:
+                        if j_uid == user_id:
+                            to_del.append(jid)
+                    elif ownership_key:
+                        if (not j_uid) and j_skey == ownership_key:
+                            to_del.append(jid)
+                for jid in to_del:
+                    jobs_map.pop(jid, None)
+            active_map = getattr(orchestrator, 'active_jobs', None)
+            if isinstance(active_map, dict):
+                owner_scope = str(user_id) if user_id else str(ownership_key or '')
+                for k in list(active_map.keys()):
+                    if isinstance(k, tuple) and len(k) == 2:
+                        k_vid, k_scope = k
+                        if k_scope == owner_scope and (not video_id or k_vid == video_id):
+                            active_map.pop(k, None)
+
+        lock = getattr(orchestrator, 'lock', None)
+        if lock is not None:
+            with lock:
+                _do_purge()
+        else:
+            _do_purge()
+    except Exception as e:
+        print(f"  [In-Memory Job Purge Notice]: {e}", flush=True)
+
+
+def delete_user_dossier(video_id: str, user_id: str = None, ownership_key: str = None) -> str:
+    """Deletes caller's dossier, owned videos/jobs/exports, and orphaned child tables. Returns 'deleted'|'forbidden'|'not_found'."""
+    if not video_id:
+        return 'not_found'
+    with get_db() as conn:
+        status, _ = _get_or_materialize_owner_dossier(conn, video_id, user_id=user_id, ownership_key=ownership_key)
+        if status != 'ok':
+            return status
+
+        c = conn.cursor()
+        if user_id:
+            c.execute('DELETE FROM user_dossiers WHERE video_id = ? AND user_id = ?', (video_id, user_id))
+            c.execute('DELETE FROM videos WHERE video_id = ? AND user_id = ?', (video_id, user_id))
+            c.execute('DELETE FROM analysis_jobs WHERE video_id = ? AND user_id = ?', (video_id, user_id))
+            c.execute('DELETE FROM exports WHERE video_id = ? AND user_id = ?', (video_id, user_id))
+            c.execute('DELETE FROM user_activity_history WHERE content_id = ? AND user_id = ?', (video_id, user_id))
+        else:
+            c.execute("DELETE FROM user_dossiers WHERE video_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')", (video_id, ownership_key))
+            c.execute("DELETE FROM videos WHERE video_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')", (video_id, ownership_key))
+            c.execute("DELETE FROM analysis_jobs WHERE video_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')", (video_id, ownership_key))
+            c.execute("DELETE FROM exports WHERE video_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')", (video_id, ownership_key))
+            c.execute("DELETE FROM user_activity_history WHERE content_id = ? AND session_key = ? AND (user_id IS NULL OR user_id = '')", (video_id, ownership_key))
+
+        CACHE.pop(video_id, None)
+        _purge_orphaned_video_children(conn, video_id)
+        conn.commit()
+    _purge_in_memory_jobs(user_id=user_id, ownership_key=ownership_key, video_id=video_id)
+    return 'deleted'
+
+
+def delete_account_data(user_id: str = None, ownership_key: str = None, delete_account: bool = False) -> dict:
+    """
+    Purges all personal data for the caller (dossiers, videos, history, jobs, exports,
+    notifications, usage_logs, credit_ledger, payments, and optionally users row).
+    Preserves anon_sessions.quota_used so guests cannot reset free credit limits.
+    """
+    if not user_id and not ownership_key:
+        return {'deleted': False, 'video_ids_purged': []}
+
+    with get_db() as conn:
+        c = conn.cursor()
+        affected_vids = set()
+
+        if user_id:
+            c.execute('SELECT DISTINCT video_id FROM user_dossiers WHERE user_id = ?', (user_id,))
+            affected_vids.update(r['video_id'] for r in c.fetchall() if r['video_id'])
+            c.execute('SELECT DISTINCT video_id FROM videos WHERE user_id = ?', (user_id,))
+            affected_vids.update(r['video_id'] for r in c.fetchall() if r['video_id'])
+
+            for tbl in ('user_activity_history', 'user_dossiers', 'videos', 'analysis_jobs', 'exports', 'notifications', 'usage_logs', 'credit_ledger', 'payments'):
+                c.execute(f'DELETE FROM {tbl} WHERE user_id = ?', (user_id,))
+            if delete_account:
+                c.execute('DELETE FROM users WHERE id = ?', (user_id,))
+        else:
+            c.execute("SELECT DISTINCT video_id FROM user_dossiers WHERE session_key = ? AND (user_id IS NULL OR user_id = '')", (ownership_key,))
+            affected_vids.update(r['video_id'] for r in c.fetchall() if r['video_id'])
+            c.execute("SELECT DISTINCT video_id FROM videos WHERE session_key = ? AND (user_id IS NULL OR user_id = '')", (ownership_key,))
+            affected_vids.update(r['video_id'] for r in c.fetchall() if r['video_id'])
+
+            for tbl in ('user_activity_history', 'user_dossiers', 'videos', 'analysis_jobs', 'exports', 'usage_logs', 'credit_ledger'):
+                c.execute(f"DELETE FROM {tbl} WHERE session_key = ? AND (user_id IS NULL OR user_id = '')", (ownership_key,))
+
+        for vid in affected_vids:
+            CACHE.pop(vid, None)
+            _purge_orphaned_video_children(conn, vid)
+
+        conn.commit()
+    _purge_in_memory_jobs(user_id=user_id, ownership_key=ownership_key, video_id=None)
+    return {
+        'deleted': True,
+        'account_deleted': bool(delete_account and user_id),
+        'video_ids_purged': sorted(affected_vids),
+    }
 
 # --- Persistent Analysis Jobs State Machine ---
 
@@ -894,7 +1520,7 @@ def create_analysis_job(job_id: str = None, video_id: str = "", user_id: str = N
 def update_job_status(job_id: str, status: str, stage: int = None, stage_name: str = None, error: str = None, result_summary: dict = None, modules_completed: list = None, progress: int = None, retry_count: int = None) -> bool:
     """Updates persistent job status in table analysis_jobs."""
     now = datetime.utcnow().isoformat()
-    is_terminal = str(status).upper() in ('COMPLETED', 'PARTIAL', 'FAILED') or str(status).lower() in ('completed', 'partial', 'failed', 'error')
+    is_terminal = str(status).upper() in ('COMPLETED', 'PARTIAL', 'FAILED', 'ERROR') or str(status).lower() in ('completed', 'partial', 'failed', 'error')
     completed_at = now if is_terminal else None
 
     with get_db() as conn:
@@ -928,7 +1554,10 @@ def update_job_status(job_id: str, status: str, stage: int = None, stage_name: s
             params.append(completed_at)
 
         params.append(job_id)
-        sql = f"UPDATE analysis_jobs SET {', '.join(updates)} WHERE id = ?"
+        where_clause = "WHERE id = ?"
+        if not is_terminal:
+            where_clause += " AND UPPER(status) NOT IN ('COMPLETED', 'PARTIAL', 'FAILED', 'ERROR')"
+        sql = f"UPDATE analysis_jobs SET {', '.join(updates)} {where_clause}"
         c.execute(sql, params)
         conn.commit()
         return c.rowcount > 0
@@ -1198,6 +1827,192 @@ def increment_anon_quota(session_key, amount=1):
         c = conn.cursor()
         c.execute('UPDATE anon_sessions SET quota_used = quota_used + ? WHERE session_key = ?', (amount, session_key))
         conn.commit()
+
+
+def record_credit_ledger_entry(user_id: str = None, session_key: str = None, delta: int = 0, balance_after: int = None, reason: str = 'adjustment', video_id: str = None, job_id: str = None) -> str:
+    """Inserts an audit row into credit_ledger."""
+    entry_id = f"crd_{uuid.uuid4().hex[:12]}"
+    now_str = datetime.utcnow().isoformat()
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute('''
+            INSERT INTO credit_ledger (id, user_id, session_key, delta, balance_after, reason, video_id, job_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (entry_id, user_id, session_key, int(delta), balance_after, reason, video_id, job_id, now_str))
+        conn.commit()
+    return entry_id
+
+
+def get_credit_ledger(user_id: str = None, session_key: str = None, limit: int = 50) -> list:
+    """Retrieves credit ledger history strictly scoped to caller."""
+    if not user_id and not session_key:
+        return []
+    with get_db() as conn:
+        c = conn.cursor()
+        if user_id:
+            c.execute('''
+                SELECT * FROM credit_ledger
+                WHERE user_id = ?
+                ORDER BY created_at DESC LIMIT ?
+            ''', (user_id, int(limit)))
+        else:
+            c.execute('''
+                SELECT * FROM credit_ledger
+                WHERE session_key = ? AND (user_id IS NULL OR user_id = '')
+                ORDER BY created_at DESC LIMIT ?
+            ''', (session_key, int(limit)))
+        return [dict(r) for r in c.fetchall()]
+
+
+def consume_credits_atomic(
+    user_id: str = None,
+    session_key: str = None,
+    amount: int = 1,
+    reason: str = 'analysis',
+    video_id: str = None,
+    job_id: str = None,
+    anon_limit: int = 3,
+    legacy_cap: int = 120
+) -> dict:
+    """
+    Atomically verifies and deducts usage-based credits inside a SQLite IMMEDIATE transaction
+    and writes a corresponding credit_ledger entry. Prevents concurrent overspending races.
+    """
+    amt = max(1, int(amount or 1))
+    now_str = datetime.utcnow().isoformat()
+    owner_emails = [e.strip().lower() for e in os.getenv('OWNER_EMAIL', 'ganeshmalli954@gmail.com').split(',') if e.strip()]
+
+    conn = get_db()
+    try:
+        conn.isolation_level = None
+        c = conn.cursor()
+        c.execute('BEGIN IMMEDIATE')
+
+        if user_id:
+            c.execute('SELECT id, email, plan, quota_used, quota_limit FROM users WHERE id = ?', (user_id,))
+            row = c.fetchone()
+            if not row:
+                c.execute('ROLLBACK')
+                return {'allowed': False, 'reason': 'User not found', 'remaining': 0, 'required_credits': amt, 'is_owner': False}
+
+            email = (row['email'] or '').strip().lower()
+            cur_used = int(row['quota_used'] or 0)
+            raw_limit = int(row['quota_limit'] if row['quota_limit'] is not None else 5)
+            plan = row['plan'] or 'free'
+
+            if email and email in owner_emails:
+                c.execute('UPDATE users SET quota_used = COALESCE(quota_used, 0) + ? WHERE id = ?', (amt, user_id))
+                new_used = cur_used + amt
+                entry_id = f"crd_{uuid.uuid4().hex[:12]}"
+                c.execute('''
+                    INSERT INTO credit_ledger (id, user_id, session_key, delta, balance_after, reason, video_id, job_id, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (entry_id, user_id, session_key, -amt, None, reason, video_id, job_id, now_str))
+                c.execute('COMMIT')
+                return {
+                    'allowed': True,
+                    'is_owner': True,
+                    'used': new_used,
+                    'limit': -1,
+                    'remaining': 999999,
+                    'required_credits': amt,
+                    'plan': 'unlimited (owner)',
+                    'ledger_id': entry_id
+                }
+
+            effective_limit = legacy_cap if (plan == 'unlimited' or raw_limit == -1) else max(0, raw_limit)
+            c.execute('''
+                UPDATE users
+                SET quota_used = COALESCE(quota_used, 0) + ?
+                WHERE id = ? AND (? - COALESCE(quota_used, 0)) >= ?
+            ''', (amt, user_id, effective_limit, amt))
+
+            if c.rowcount == 0:
+                c.execute('ROLLBACK')
+                return {
+                    'allowed': False,
+                    'reason': 'Insufficient credits',
+                    'is_owner': False,
+                    'used': cur_used,
+                    'limit': effective_limit,
+                    'remaining': max(0, effective_limit - cur_used),
+                    'required_credits': amt,
+                    'plan': plan
+                }
+
+            new_used = cur_used + amt
+            balance_after = max(0, effective_limit - new_used)
+            entry_id = f"crd_{uuid.uuid4().hex[:12]}"
+            c.execute('''
+                INSERT INTO credit_ledger (id, user_id, session_key, delta, balance_after, reason, video_id, job_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (entry_id, user_id, session_key, -amt, balance_after, reason, video_id, job_id, now_str))
+            c.execute('COMMIT')
+            return {
+                'allowed': True,
+                'is_owner': False,
+                'used': new_used,
+                'limit': effective_limit,
+                'remaining': balance_after,
+                'required_credits': amt,
+                'plan': plan,
+                'ledger_id': entry_id
+            }
+
+        elif session_key:
+            c.execute('INSERT OR IGNORE INTO anon_sessions (session_key, quota_used, created_at) VALUES (?, 0, ?)', (session_key, now_str))
+            c.execute('SELECT quota_used FROM anon_sessions WHERE session_key = ?', (session_key,))
+            s_row = c.fetchone()
+            cur_used = int(s_row['quota_used'] or 0) if s_row else 0
+
+            c.execute('''
+                UPDATE anon_sessions
+                SET quota_used = COALESCE(quota_used, 0) + ?
+                WHERE session_key = ? AND (? - COALESCE(quota_used, 0)) >= ?
+            ''', (amt, session_key, anon_limit, amt))
+
+            if c.rowcount == 0:
+                c.execute('ROLLBACK')
+                return {
+                    'allowed': False,
+                    'reason': 'Insufficient credits',
+                    'is_owner': False,
+                    'used': cur_used,
+                    'limit': anon_limit,
+                    'remaining': max(0, anon_limit - cur_used),
+                    'required_credits': amt,
+                    'plan': 'anonymous'
+                }
+
+            new_used = cur_used + amt
+            balance_after = max(0, anon_limit - new_used)
+            entry_id = f"crd_{uuid.uuid4().hex[:12]}"
+            c.execute('''
+                INSERT INTO credit_ledger (id, user_id, session_key, delta, balance_after, reason, video_id, job_id, created_at)
+                VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)
+            ''', (entry_id, session_key, -amt, balance_after, reason, video_id, job_id, now_str))
+            c.execute('COMMIT')
+            return {
+                'allowed': True,
+                'is_owner': False,
+                'used': new_used,
+                'limit': anon_limit,
+                'remaining': balance_after,
+                'required_credits': amt,
+                'plan': 'anonymous',
+                'ledger_id': entry_id
+            }
+        else:
+            c.execute('ROLLBACK')
+            return {'allowed': False, 'reason': 'No actor identity provided', 'remaining': 0, 'required_credits': amt, 'is_owner': False}
+    except Exception:
+        try:
+            conn.execute('ROLLBACK')
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
 def get_redemption_code(code) -> dict:
     with get_db() as conn:
@@ -1799,13 +2614,12 @@ def get_user_notifications(user_id: str, unread_only: bool = True, limit: int = 
 
 
 def mark_notification_read(notification_id: str, user_id: str = None) -> bool:
-    """Mark a notification as read."""
+    """Mark a notification as read, strictly scoped to the owning user_id."""
+    if not notification_id or not user_id:
+        return False
     with get_db() as conn:
         c = conn.cursor()
-        if user_id:
-            c.execute("UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?", (notification_id, user_id))
-        else:
-            c.execute("UPDATE notifications SET is_read = 1 WHERE id = ?", (notification_id,))
+        c.execute("UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?", (notification_id, user_id))
         conn.commit()
         return c.rowcount > 0
 

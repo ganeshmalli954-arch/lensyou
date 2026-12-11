@@ -5,6 +5,7 @@ import secrets
 import hashlib
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timedelta
 from flask import Flask, render_template, request, jsonify, send_file, session, redirect, url_for, send_from_directory, Response
 from dotenv import load_dotenv
@@ -17,7 +18,10 @@ from services.storage_service import (
     init_db, get_stats, get_user, get_user_history,
     record_search_event, record_payment, update_user_plan,
     get_analysis, update_search_event_content, get_cached_analysis,
-    get_user_notifications, mark_notification_read
+    get_user_notifications, mark_notification_read,
+    can_access_dossier, get_dossier_share_status, set_dossier_share_state,
+    delete_history_item, delete_user_dossier, delete_account_data,
+    get_credit_ledger, get_transcript_segments
 )
 from services.retention_service import (
     generate_weekly_digest_for_user, run_weekly_retention_cycle,
@@ -27,7 +31,8 @@ from services.metadata_service import extract_video_id, get_video_oembed, search
 from services.job_service import create_job, get_job, start_job, submit_or_attach, JOBS
 from services.auth_service import (
     get_session_key, check_quota, get_or_create_user,
-    is_owner, PLAN_CONFIG, get_plan_history_limit
+    is_owner, PLAN_CONFIG, get_plan_history_limit,
+    consume_credits_atomic, apply_credit_topup
 )
 from services.code_service import redeem_code
 from routes.admin_routes import admin_bp
@@ -93,10 +98,30 @@ def get_key_pool():
 
 @app.before_request
 def assign_anon_session():
-    if 'session_key' not in session and not session.get('user_id'):
+    if 'guest_id' not in session:
+        session['guest_id'] = secrets.token_urlsafe(24)
+    if 'session_key' not in session:
         ip = request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip()
         ua = request.headers.get("User-Agent", "")
         session['session_key'] = get_session_key(ip, ua)
+
+
+def resolve_actor():
+    """
+    Separates authenticated/guest ownership identity from IP+UA quota accounting:
+    - user_id: authenticated Google account ID (or None)
+    - ownership_key: per-cookie guest_id when anonymous (or None when logged in)
+    - quota_session_key: IP+UA hash for persistent guest credit enforcement
+    """
+    user_id = session.get('user_id')
+    quota_session_key = session.get('session_key')
+    if not quota_session_key:
+        ip = request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip()
+        ua = request.headers.get("User-Agent", "")
+        quota_session_key = get_session_key(ip, ua)
+    guest_id = session.get('guest_id')
+    ownership_key = None if user_id else (guest_id or quota_session_key)
+    return user_id, ownership_key, quota_session_key
 
 @app.context_processor
 def inject_global_vars():
@@ -121,9 +146,16 @@ def index():
 
 @app.route("/v/<video_id>", strict_slashes=False)
 def shared_dossier(video_id):
-    cached = get_cached_analysis(video_id)
+    user_id, ownership_key, _ = resolve_actor()
+    share_token = (request.args.get('token') or '').strip() or None
+    allowed, cached, mode = can_access_dossier(
+        video_id,
+        user_id=user_id,
+        ownership_key=ownership_key,
+        share_token=share_token
+    )
     dossier_meta = None
-    if cached:
+    if allowed and cached:
         meta = cached.get('_meta') or {}
         overview = cached.get('video_overview') or {}
         dossier_meta = {
@@ -132,7 +164,13 @@ def shared_dossier(video_id):
             "image": meta.get('thumbnail_url') or f"https://img.youtube.com/vi/{video_id}/hqdefault.jpg",
             "url": f"{request.host_url.rstrip('/')}/v/{video_id}"
         }
-    return render_template("index.html", dossier_meta=dossier_meta, is_shared_dossier=True, shared_video_id=video_id)
+    return render_template(
+        "index.html",
+        dossier_meta=dossier_meta,
+        is_shared_dossier=True,
+        shared_video_id=video_id,
+        dossier_private=(mode == 'forbidden')
+    )
 
 @app.route("/history")
 def history_page():
@@ -301,8 +339,21 @@ def health():
 
 @app.route('/api/dossier/<video_id>', strict_slashes=False)
 def api_dossier(video_id):
-    cached = get_cached_analysis(video_id)
-    if not cached:
+    user_id, ownership_key, _ = resolve_actor()
+    share_token = (request.args.get('token') or '').strip() or None
+    allowed, cached, mode = can_access_dossier(
+        video_id,
+        user_id=user_id,
+        ownership_key=ownership_key,
+        share_token=share_token
+    )
+    if mode == 'forbidden':
+        return jsonify({
+            "found": True,
+            "cached": False,
+            "error": "Access denied: this dossier is private."
+        }), 403
+    if not allowed or not cached:
         return jsonify({
             "found": False,
             "cached": False,
@@ -312,9 +363,95 @@ def api_dossier(video_id):
         "found": True,
         "cached": True,
         "video_id": video_id,
+        "access_mode": mode,
         "analysis": cached,
         "result": cached
     })
+
+
+@app.route('/api/dossier/<video_id>/share', methods=['GET', 'POST', 'DELETE'])
+def api_dossier_share(video_id):
+    user_id, ownership_key, _ = resolve_actor()
+    if not user_id and not ownership_key:
+        return jsonify({"error": "Authentication or active session required."}), 401
+
+    if request.method == 'GET':
+        status, info = get_dossier_share_status(video_id, user_id=user_id, ownership_key=ownership_key)
+    elif request.method == 'DELETE':
+        status, info = set_dossier_share_state(
+            video_id, user_id=user_id, ownership_key=ownership_key, enabled=False
+        )
+    else:
+        payload = request.get_json(silent=True) or {}
+        enabled = bool(payload.get('enabled', True))
+        public_listing = bool(payload.get('public_listing', False))
+        regenerate = bool(payload.get('regenerate', False))
+        status, info = set_dossier_share_state(
+            video_id,
+            user_id=user_id,
+            ownership_key=ownership_key,
+            enabled=enabled,
+            public_listing=public_listing,
+            regenerate=regenerate
+        )
+
+    if status == 'forbidden':
+        return jsonify({"error": "Access denied: only the dossier owner can manage sharing."}), 403
+    if status == 'not_found' or not info:
+        return jsonify({"error": f"Dossier not found for video '{video_id}'."}), 404
+
+    base_url = request.host_url.rstrip('/')
+    token = info.get('share_token')
+    if token:
+        share_url = f"{base_url}/v/{video_id}?token={urllib.parse.quote(token)}"
+    elif info.get('is_public'):
+        share_url = f"{base_url}/v/{video_id}"
+    else:
+        share_url = ""
+
+    resp = {
+        "success": True,
+        "video_id": video_id,
+        "is_public": bool(info.get('is_public')),
+        "share_token": token,
+        "share_url": share_url,
+        "shared_at": info.get('shared_at')
+    }
+    return jsonify(resp)
+
+
+@app.route('/api/dossier/<video_id>', methods=['DELETE'])
+def api_delete_dossier(video_id):
+    user_id, ownership_key, _ = resolve_actor()
+    if not user_id and not ownership_key:
+        return jsonify({"error": "Authentication or active session required."}), 401
+    res = delete_user_dossier(video_id, user_id=user_id, ownership_key=ownership_key)
+    if res == 'forbidden':
+        return jsonify({"error": "Access denied: cannot delete another user's dossier."}), 403
+    if res == 'not_found':
+        return jsonify({"error": f"Dossier not found for video '{video_id}'."}), 404
+    return jsonify({"success": True, "video_id": video_id})
+
+
+@app.route('/api/credits', methods=['GET'])
+def api_credits():
+    user_id, ownership_key, quota_session_key = resolve_actor()
+    quota = check_quota(user_id=user_id, session_key=quota_session_key)
+    ledger = get_credit_ledger(
+        user_id=user_id,
+        session_key=None if user_id else quota_session_key,
+        limit=30
+    )
+    return jsonify({
+        "plan": quota.get('plan', 'anonymous'),
+        "credits_used": quota.get('used', 0),
+        "credits_limit": quota.get('limit', 0),
+        "credits_remaining": quota.get('remaining', 0),
+        "is_owner": bool(quota.get('is_owner', False)),
+        "credit_cost_rule": "1 credit per 15-min block",
+        "ledger": ledger
+    })
+
 
 @app.route('/api/config')
 def get_config():
@@ -322,10 +459,9 @@ def get_config():
 
 @app.route('/api/me')
 def api_me():
-    user_id = session.get('user_id')
-    session_key = session.get('session_key')
+    user_id, ownership_key, quota_session_key = resolve_actor()
     
-    quota = check_quota(user_id=user_id, session_key=session_key)
+    quota = check_quota(user_id=user_id, session_key=quota_session_key)
     if user_id:
         user = get_user(user_id)
         if user:
@@ -334,10 +470,11 @@ def api_me():
             safe_user['is_owner'] = is_owner(user.get('email', ''))
             safe_user['history_limit'] = get_plan_history_limit(user.get('plan', 'free'))
             safe_user['quota_info'] = quota
-            return jsonify({'logged_in': True, 'user': safe_user})
+            return jsonify({'logged_in': True, 'user': safe_user, 'quota': quota, 'quota_info': quota})
             
     return jsonify({
         'logged_in': False,
+        'quota': quota,
         'quota_info': quota,
         'history_limit': get_plan_history_limit('anonymous')
     })
@@ -354,8 +491,7 @@ def api_search():
     if not raw_query:
         return jsonify({'error': 'No search query provided'}), 400
 
-    user_id = session.get('user_id')
-    session_key = session.get('session_key')
+    user_id, ownership_key, _ = resolve_actor()
     user = get_user(user_id) if user_id else None
     user_plan = user.get('plan', 'free') if user else 'anonymous'
 
@@ -366,7 +502,7 @@ def api_search():
         video_title = meta.get('title') or f"YouTube Video ({vid_id})"
         event_id = record_search_event(
             user_id=user_id,
-            session_key=session_key,
+            session_key=ownership_key,
             query=raw_query,
             content_id=vid_id,
             content_title=video_title,
@@ -389,7 +525,7 @@ def api_search():
     # Record search event for keyword/topic query
     event_id = record_search_event(
         user_id=user_id,
-        session_key=session_key,
+        session_key=ownership_key,
         query=raw_query,
         content_id=raw_query,
         content_title=raw_query.title(),
@@ -417,8 +553,7 @@ def api_record_search():
     if not raw_query and not content_id:
         return jsonify({'error': 'No search query or content ID provided'}), 400
 
-    user_id = session.get('user_id')
-    session_key = session.get('session_key')
+    user_id, ownership_key, _ = resolve_actor()
 
     user = get_user(user_id) if user_id else None
     plan = user.get('plan', 'free') if user else 'anonymous'
@@ -431,7 +566,7 @@ def api_record_search():
 
     event_id = record_search_event(
         user_id=user_id,
-        session_key=session_key,
+        session_key=ownership_key,
         query=raw_query or content_id,
         content_id=content_id or raw_query,
         content_title=content_title or raw_query,
@@ -442,10 +577,9 @@ def api_record_search():
 
 @app.route('/api/history', methods=['GET'])
 def api_history():
-    user_id = session.get('user_id')
-    session_key = session.get('session_key')
+    user_id, ownership_key, _ = resolve_actor()
 
-    if not user_id and not session_key:
+    if not user_id and not ownership_key:
         return jsonify({'total': 0, 'items': [], 'plan_limit': 5, 'summary': {}})
 
     action = request.args.get('action')
@@ -460,13 +594,23 @@ def api_history():
         user_plan = 'anonymous'
 
     plan_limit = get_plan_history_limit(user_plan)
-    req_limit = int(request.args.get('limit', plan_limit if plan_limit > 0 else 50))
+    default_limit = plan_limit if plan_limit > 0 else 50
+    raw_limit = request.args.get('limit')
+    raw_offset = request.args.get('offset')
+    try:
+        req_limit = int(raw_limit) if raw_limit is not None else default_limit
+        offset = int(raw_offset) if raw_offset is not None else 0
+    except (ValueError, TypeError):
+        return jsonify({'error': 'Invalid integer parameter for limit or offset.'}), 400
+    if req_limit < 1:
+        req_limit = 1
+    if offset < 0:
+        offset = 0
     limit = min(req_limit, plan_limit) if plan_limit > 0 else req_limit
-    offset = int(request.args.get('offset', 0))
 
     history = get_user_history(
         user_id=user_id,
-        session_key=session_key,
+        session_key=ownership_key,
         action=action,
         status=status,
         search_query=search_query,
@@ -478,6 +622,34 @@ def api_history():
     history['plan'] = user_plan
     history['plan_limit'] = plan_limit
     return jsonify(history)
+
+
+@app.route('/api/history/<item_id>', methods=['DELETE'])
+def api_delete_history_item(item_id):
+    user_id, ownership_key, _ = resolve_actor()
+    if not user_id and not ownership_key:
+        return jsonify({'error': 'Authentication or active session required.'}), 401
+    res = delete_history_item(item_id, user_id=user_id, ownership_key=ownership_key)
+    if res == 'forbidden':
+        return jsonify({'error': 'Access denied: cannot delete another user history item.'}), 403
+    if res == 'not_found':
+        return jsonify({'error': 'History item not found.'}), 404
+    return jsonify({'success': True, 'deleted_id': item_id})
+
+
+@app.route('/api/account/data', methods=['DELETE'])
+@app.route('/api/account/delete', methods=['POST', 'DELETE'])
+def api_delete_account_data():
+    user_id, ownership_key, _ = resolve_actor()
+    if not user_id and not ownership_key:
+        return jsonify({'error': 'Authentication or active session required.'}), 401
+    payload = request.get_json(silent=True) or {}
+    delete_account = bool(payload.get('delete_account', False))
+    res = delete_account_data(user_id=user_id, ownership_key=ownership_key, delete_account=delete_account)
+    if delete_account and user_id:
+        session.pop('user_id', None)
+        session.pop('is_admin', None)
+    return jsonify({'success': True, **res})
 
 @app.route('/api/payment/plans')
 def api_payment_plans():
@@ -501,12 +673,10 @@ def api_payment_verify():
 
     cfg = PLAN_CONFIG[plan]
     if currency == 'USD':
-        amount = float(data.get('amount') or cfg.get('price_usd') or (2.99 if plan == 'pack10' else (4.99 if plan == 'unlimited' else 3.99)))
+        amount = float(data.get('amount') or cfg.get('price_usd') or (2.99 if plan == 'pack10' else (4.99 if plan in ('pro120', 'unlimited') else 3.99)))
     else:
         currency = 'INR'
         amount = cfg['price']
-
-    quota_limit = cfg['quota']
 
     # Record in payments table
     record_payment(
@@ -520,7 +690,22 @@ def api_payment_verify():
         provider=provider
     )
 
-    # Update user's plan and quota
+    if plan in ('pack10', 'pack50', 'pro120'):
+        quota_grant = int(cfg.get('quota_grant') or cfg.get('quota') or 0)
+        topup_res = apply_credit_topup(user_id, plan, quota_grant, reason=f'purchase_{plan}')
+        return jsonify({
+            'success': True,
+            'message': f"Successfully added {quota_grant} credits ({cfg['name']})!",
+            'plan': plan,
+            'amount': amount,
+            'currency': currency,
+            'payment_id': payment_id,
+            'credits_added': quota_grant,
+            'quota_limit': topup_res.get('quota_limit')
+        })
+
+    # Legacy 'unlimited' API compatibility (enforced at LEGACY_UNLIMITED_CREDIT_CAP in check_quota)
+    quota_limit = cfg['quota']
     update_user_plan(user_id, plan, quota_limit)
 
     return jsonify({
@@ -542,7 +727,7 @@ def api_payment_webhook():
     payment_id = payment_entity.get('id', f"PAY-WH-{secrets.token_hex(4).upper()}")
     provider = payload.get('provider') or ('stripe' if 'data' in payload else 'razorpay')
 
-    if user_id and plan in PLAN_CONFIG:
+    if user_id and plan in PLAN_CONFIG and plan not in ('anonymous', 'free'):
         cfg = PLAN_CONFIG[plan]
         record_payment(
             user_id=user_id,
@@ -554,7 +739,11 @@ def api_payment_webhook():
             status='verified',
             provider=provider
         )
-        update_user_plan(user_id, plan, cfg['quota'])
+        if plan in ('pack10', 'pack50', 'pro120'):
+            quota_grant = int(cfg.get('quota_grant') or cfg.get('quota') or 0)
+            apply_credit_topup(user_id, plan, quota_grant, reason=f'webhook_{plan}')
+        else:
+            update_user_plan(user_id, plan, cfg['quota'])
         return jsonify({'success': True, 'user_id': user_id, 'plan': plan})
 
     return jsonify({'success': False, 'message': 'Webhook acknowledged without plan update'}), 200
@@ -596,6 +785,8 @@ def api_retention_notifications():
 @app.route('/api/notifications/mark-read/<notif_id>', methods=['POST'])
 def api_mark_notification_read(notif_id):
     user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'success': False, 'error': 'Authentication required.'}), 401
     success = mark_notification_read(notif_id, user_id=user_id)
     return jsonify({'success': success})
 
@@ -620,13 +811,22 @@ def api_analyze():
     if not video_id:
         return jsonify({"error": "Invalid YouTube URL"}), 400
         
-    user_id = session.get('user_id')
-    session_key = session.get('session_key')
+    user_id, ownership_key, quota_session_key = resolve_actor()
     
     user = get_user(user_id) if user_id else None
     user_plan = user.get('plan', 'free') if user else 'anonymous'
 
     cached = get_cached_analysis(video_id)
+    if cached:
+        c_mod_status = (cached.get("_module_status") or cached.get("module_status") or {}) if isinstance(cached, dict) else {}
+        if (
+            not isinstance(cached, dict)
+            or "error" in cached
+            or c_mod_status.get("transcript") == "FAILED"
+            or c_mod_status.get("summary") == "FAILED"
+        ):
+            cached = None
+
     est_duration = None
     if cached:
         cached_meta = cached.get('_meta') or {}
@@ -635,7 +835,7 @@ def api_analyze():
     from services.usage_service import calculate_credit_cost
     required_credits = calculate_credit_cost(est_duration, tier=user_plan) if est_duration else 1
 
-    quota = check_quota(user_id=user_id, session_key=session_key, required_credits=required_credits)
+    quota = check_quota(user_id=user_id, session_key=quota_session_key, required_credits=required_credits)
     if not quota['allowed']:
         return jsonify({"error": "Quota exceeded", "required_credits": required_credits, "quota_info": quota}), 402
         
@@ -652,10 +852,10 @@ def api_analyze():
         meta = get_video_oembed(video_id)
         video_title = meta.get('title') or f"YouTube Video ({video_id})"
 
-    # Record search event immediately
+    # Record search event immediately (scoped by ownership_key when anonymous)
     record_search_event(
         user_id=user_id,
-        session_key=session_key,
+        session_key=ownership_key,
         query=raw_url,
         content_id=video_id,
         content_title=video_title,
@@ -663,9 +863,16 @@ def api_analyze():
         plan=user_plan
     )
 
-    job_id, is_new = submit_or_attach(video_id, user_id=user_id, session_key=session_key)
+    job_id, is_new = submit_or_attach(video_id, user_id=user_id, session_key=ownership_key)
     if is_new:
-        start_job(job_id, video_id=video_id, user_id=user_id, session_key=session_key, key_pool=key_pool)
+        start_job(
+            job_id,
+            video_id=video_id,
+            user_id=user_id,
+            session_key=ownership_key,
+            key_pool=key_pool,
+            quota_session_key=quota_session_key
+        )
     
     return jsonify({"job_id": job_id})
 
@@ -674,12 +881,30 @@ def api_job(job_id):
     job = get_job(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
+    user_id, ownership_key, _ = resolve_actor()
+    job_uid = job.get('user_id')
+    job_skey = job.get('session_key')
+    if job_uid:
+        if user_id != job_uid:
+            return jsonify({"error": "Access denied: job belongs to another account."}), 403
+    elif job_skey:
+        if user_id or (ownership_key != job_skey):
+            return jsonify({"error": "Access denied: job belongs to another session."}), 403
     return jsonify(job)
 
 @app.route('/api/analysis/<video_id>')
 def api_get_analysis(video_id):
-    analysis = get_analysis(video_id)
-    if not analysis:
+    user_id, ownership_key, _ = resolve_actor()
+    share_token = (request.args.get('token') or '').strip() or None
+    allowed, analysis, mode = can_access_dossier(
+        video_id,
+        user_id=user_id,
+        ownership_key=ownership_key,
+        share_token=share_token
+    )
+    if mode == 'forbidden':
+        return jsonify({"error": "Access denied: this dossier is private."}), 403
+    if not allowed or not analysis:
         return jsonify({"error": "Analysis not found for this video"}), 404
     return jsonify(analysis)
 
@@ -699,9 +924,8 @@ def api_redeem():
 
 @app.route("/api/chat", methods=["POST"])
 def chat():
-    user_id = session.get('user_id')
-    session_key = session.get('session_key')
-    quota = check_quota(user_id=user_id, session_key=session_key)
+    user_id, ownership_key, quota_session_key = resolve_actor()
+    quota = check_quota(user_id=user_id, session_key=quota_session_key, required_credits=1)
     if not quota['allowed']:
         return jsonify({"error": "Quota limit reached. Please sign in or upgrade your plan."}), 402
 
@@ -711,9 +935,21 @@ def chat():
 
     question = data["question"].strip()
     video_id = data.get("video_id", "").strip()
+    share_token = (data.get("token") or request.args.get("token") or "").strip() or None
 
-    # Hydrate directly from SQLite database if video_id is present
-    cached = get_cached_analysis(video_id) if video_id else None
+    # Hydrate directly from SQLite database if video_id is present, enforcing dossier isolation
+    cached = None
+    if video_id:
+        allowed, cached_data, access_mode = can_access_dossier(
+            video_id,
+            user_id=user_id,
+            ownership_key=ownership_key,
+            share_token=share_token
+        )
+        if access_mode == 'forbidden':
+            return jsonify({"error": "Access denied: this dossier is private."}), 403
+        if allowed and isinstance(cached_data, dict):
+            cached = cached_data
 
     # Retrieve video metadata
     meta = (cached.get("_meta") or {}) if cached else {}
@@ -735,8 +971,13 @@ def chat():
     study_notes = learning.get("study_notes") or data.get("concepts", [])
     definitions = learning.get("key_definitions") or []
     
-    # Transcript segments (from cached analysis or client payload)
-    raw_snippets = (cached.get("_transcript_sample") if cached else None) or data.get("snippets", [])
+    # Transcript segments (prefer full transcript_segments over truncated sample)
+    raw_snippets = (
+        (cached.get("transcript_segments") if cached else None)
+        or (get_transcript_segments(video_id) if (cached and video_id) else None)
+        or (cached.get("_transcript_sample") if cached else None)
+        or data.get("snippets", [])
+    )
 
     # Assemble structured intelligence context
     context_sections = []
@@ -881,13 +1122,46 @@ CRITICAL ACCURACY GUIDELINES:
 
         from services.verification_service import ground_copilot_response
         from services.usage_service import parse_duration_seconds
-        dur_secs = parse_duration_seconds(duration) or 7200.0
+        dur_secs = (meta.get("duration_seconds") if isinstance(meta, dict) else None) or parse_duration_seconds(duration)
+        if not dur_secs or float(dur_secs) <= 0:
+            if isinstance(raw_snippets, list) and raw_snippets:
+                try:
+                    dur_secs = max(
+                        (
+                            float(s.get("end") or (float(s.get("start") or 0) + float(s.get("duration") or 0)))
+                            for s in raw_snippets
+                            if isinstance(s, dict)
+                        ),
+                        default=0.0,
+                    )
+                except (TypeError, ValueError):
+                    dur_secs = 0.0
+        if not dur_secs or float(dur_secs) <= 0:
+            dur_secs = 7200.0
+        is_synthesized = bool(
+            (cached.get("_is_synthesized") if cached else False)
+            or (meta.get("is_synthesized") if isinstance(meta, dict) else False)
+            or (isinstance(raw_snippets, list) and any(isinstance(s, dict) and s.get("is_synthesized") for s in raw_snippets))
+        )
+        strict_mode = bool(data.get("reject_ungrounded") or data.get("mode") == "evidence")
 
         ans_text, citations, grounding_summary = ground_copilot_response(
             ans_text,
             raw_snippets if isinstance(raw_snippets, list) else [],
-            max_duration=dur_secs
+            max_duration=float(dur_secs),
+            reject_ungrounded=strict_mode,
+            is_synthesized_transcript=is_synthesized
         )
+
+        credit_res = consume_credits_atomic(
+            user_id=user_id,
+            session_key=quota_session_key,
+            amount=1,
+            reason='copilot_chat',
+            video_id=video_id or None
+        )
+        if not credit_res.get('allowed') and 'limit' in quota:
+            return jsonify({"error": "Insufficient credits.", "quota_info": credit_res}), 402
 
         return jsonify({
             "answer": ans_text,
@@ -901,6 +1175,11 @@ CRITICAL ACCURACY GUIDELINES:
 
 @app.route("/api/compare", methods=["POST"])
 def compare():
+    user_id, ownership_key, quota_session_key = resolve_actor()
+    quota = check_quota(user_id=user_id, session_key=quota_session_key, required_credits=1)
+    if not quota['allowed']:
+        return jsonify({"error": "Quota limit reached. Please sign in or upgrade your plan.", "quota_info": quota}), 402
+
     data = request.get_json()
     if not data or "video_a" not in data or "video_b" not in data:
         return jsonify({"error": "No comparison data provided"}), 400
@@ -915,6 +1194,14 @@ def compare():
         key_pool = get_key_pool()
         res = call_gemini_with_fallback(prompt, response_mime_type="application/json", key_pool=key_pool)
         result = safe_json_parse(res.text)
+        credit_res = consume_credits_atomic(
+            user_id=user_id,
+            session_key=quota_session_key,
+            amount=1,
+            reason='compare'
+        )
+        if not credit_res.get('allowed') and 'limit' in quota:
+            return jsonify({"error": "Insufficient credits.", "quota_info": credit_res}), 402
         return jsonify(sanitize_data_strings(result))
     except Exception as e:
         return jsonify({"error": f"Comparison error: {str(e)}"}), 500
@@ -922,9 +1209,8 @@ def compare():
 @app.route("/api/export-pdf", methods=["POST"])
 def export_pdf():
     try:
-        user_id = session.get('user_id')
-        session_key = session.get('session_key')
-        quota = check_quota(user_id=user_id, session_key=session_key)
+        user_id, ownership_key, quota_session_key = resolve_actor()
+        quota = check_quota(user_id=user_id, session_key=quota_session_key)
         if not quota['allowed'] and not user_id:
             return jsonify({"error": "Export requires active quota or an authenticated account. Please sign in or upgrade."}), 402
 

@@ -23,64 +23,34 @@ def run_summary_worker(
     dur_sec = metadata.get("duration_seconds", 0)
 
     try:
-        if raw_analysis and isinstance(raw_analysis, dict):
-            video_overview = raw_analysis.get("video_overview", {})
-            metrics = raw_analysis.get("metrics", {})
-            quality_scorecard = raw_analysis.get("quality_scorecard", {})
-            key_takeaways = raw_analysis.get("key_takeaways", [])
-            engagement_curve = raw_analysis.get("engagement_curve", [])
-        else:
-            # Standalone deterministic fallback
-            video_overview = {
-                "title": title,
-                "channel": author,
-                "estimated_duration": dur_str,
-                "content_type": "Video Analysis",
-                "category": "Educational",
-                "visual_style": "Presentation",
-                "overall_tone": "Informative",
-                "sentiment_label": "Positive",
-                "target_audience": "General Audience",
-                "summary": f"Comprehensive overview and synthesis of {title} presented by {author}."
-            }
-            metrics = {
-                "duration": dur_str,
-                "topics_count": 5,
-                "chapters_count": 6,
-                "key_points_count": 10,
-                "claims_count": 8,
-                "quality_score": 88,
-                "clarity_score": 90,
-                "depth_score": 85,
-                "engagement_score": 87
-            }
-            quality_scorecard = {
-                "overall_score": 88,
-                "density_score": 85,
-                "clarity_score": 90,
-                "structure_score": 92,
-                "engagement_score": 87,
-                "depth_score": 85,
-                "pacing_score": 88,
-                "strengths": ["Structured delivery", "Clear articulation", "Actionable insights"],
-                "weaknesses": ["Dense material requiring pauses"],
-                "verdict": "High-quality analytical presentation with substantial depth."
-            }
-            key_takeaways = [
-                {
-                    "id": 1,
-                    "title": f"Core thesis of {title}",
-                    "description": f"The primary methodology discussed by {author}.",
-                    "timestamp": "00:00",
-                    "seconds": 0,
-                    "importance": "High",
-                    "confidence": 0.95
-                }
-            ]
-            engagement_curve = [
-                {"timestamp": "00:00", "seconds": 0, "score": 95, "note": "Hook & Introduction"},
-                {"timestamp": "05:00", "seconds": min(300, dur_sec), "score": 88, "note": "Core Mechanism"}
-            ]
+        if (
+            not raw_analysis
+            or not isinstance(raw_analysis, dict)
+            or "error" in raw_analysis
+            or raw_analysis.get("_ai_failed")
+        ):
+            return WorkerResult(
+                module="summary",
+                success=False,
+                error="AI summary unavailable or failed",
+                is_essential=True,
+                execution_time=time.time() - start_t
+            )
+
+        video_overview = raw_analysis.get("video_overview") or {}
+        if not isinstance(video_overview, dict) or not str(video_overview.get("summary") or "").strip():
+            return WorkerResult(
+                module="summary",
+                success=False,
+                error="AI summary returned empty executive summary",
+                is_essential=True,
+                execution_time=time.time() - start_t
+            )
+
+        metrics = raw_analysis.get("metrics") or {}
+        quality_scorecard = raw_analysis.get("quality_scorecard") or {}
+        key_takeaways = raw_analysis.get("key_takeaways") or []
+        engagement_curve = raw_analysis.get("engagement_curve") or []
 
         # Bound takeaway timestamps
         if dur_sec > 0:

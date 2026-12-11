@@ -373,8 +373,10 @@
                     <h1>My Personal Activity & History</h1>
                     <p class="history-subtitle">Complete account-specific log of your video searches and AI intelligence analyses</p>
                 </div>
-                <div style="display:flex; gap:10px;">
+                <div style="display:flex; gap:10px; flex-wrap:wrap;">
                     <button class="btn-page" onclick="loadHistoryData()">↻ Refresh</button>
+                    <button class="btn-page" onclick="deleteAllMyData(false)" style="border-color:rgba(239,68,68,0.35); color:#fca5a5;">🗑️ Delete All Data</button>
+                    <button class="btn-page" onclick="deleteAllMyData(true)" style="border-color:rgba(239,68,68,0.55); background:rgba(239,68,68,0.14); color:#fecaca;">⚠️ Delete Account &amp; Data</button>
                     <a href="/" class="btn-page" style="text-decoration:none; background:#F5F5F5; color:#09090B; border:1px solid #FFFFFF; font-weight:600;">+ Analyze New Video</a>
                 </div>
             </div>
@@ -515,12 +517,12 @@
                             }
                             <span style="font-size:13px; font-weight:600; color:var(--text-main);">${escHtml(u.name || u.email)}</span>
                             ${u.is_owner ? `<a href="/admin" class="action-btn" style="text-decoration:none; padding:4px 8px; font-size:11px; background:rgba(255,255,255,0.06); color:var(--text-main); border:1px solid var(--border-ui);">Owner Portal</a>` : ''}
-                            <a href="/auth/logout" class="action-btn" style="text-decoration:none; padding:4px 8px; font-size:12px;" title="Sign out">Sign Out</a>
+                            <a href="/auth/logout" onclick="clearLocalBrowserHistory()" class="action-btn" style="text-decoration:none; padding:4px 8px; font-size:12px;" title="Sign out">Sign Out</a>
                         </div>
                     `;
                     if (notice) notice.style.display = 'none';
                     document.getElementById('statPlan').textContent = u.plan || 'Free';
-                    document.getElementById('statRetention').textContent = (u.history_limit < 0 ? 'Unlimited' : u.history_limit + ' items');
+                    document.getElementById('statRetention').textContent = u.is_owner ? 'Unlimited' : ((u.history_limit < 0 ? 500 : u.history_limit) + ' items');
                 } else {
                     if (notice) notice.style.display = 'flex';
                     document.getElementById('statPlan').textContent = 'Guest';
@@ -567,8 +569,8 @@
             document.getElementById('statSearches').textContent = summary.total_searches ?? items.filter(i => i.action === 'search').length;
             document.getElementById('statProcessed').textContent = summary.total_processing ?? items.filter(i => i.action === 'process').length;
 
-            if (data.plan_limit) {
-                document.getElementById('statRetention').textContent = data.plan_limit < 0 ? 'Unlimited' : (data.plan_limit + ' items');
+            if (data.plan_limit !== undefined && data.plan_limit !== null) {
+                document.getElementById('statRetention').textContent = data.plan_limit < 0 ? '500 items' : (data.plan_limit + ' items');
             }
             if (data.plan) {
                 document.getElementById('statPlan').textContent = data.plan;
@@ -625,6 +627,9 @@
                 const actionBtn = isYouTube
                     ? `<a href="/?v=${vidId}" style="display:inline-flex; align-items:center; gap:4px; padding:4px 10px; background:var(--bg-elevated); border:1px solid var(--border-ui); color:var(--text-main); text-decoration:none; border-radius:6px; font-size:12px; font-weight:600;">View →</a>`
                     : `<a href="/?q=${encodeURIComponent(item.query || '')}" style="display:inline-flex; align-items:center; gap:4px; padding:4px 10px; background:var(--bg-elevated); border:1px solid var(--border-ui); color:var(--text-secondary); text-decoration:none; border-radius:6px; font-size:12px; font-weight:600;">Search →</a>`;
+                const deleteBtn = item.id
+                    ? `<button type="button" onclick="deleteHistoryItem('${escHtml(item.id)}')" style="padding:4px 8px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#fca5a5; border-radius:6px; font-size:11px; font-weight:600; cursor:pointer;" title="Delete history item">🗑️</button>`
+                    : '';
 
                 return `
                     <tr>
@@ -642,7 +647,7 @@
                         <td>${statusBadge}</td>
                         <td><span style="font-size:11px; padding:3px 8px; background:var(--bg-elevated); border:1px solid var(--border-ui); border-radius:4px; text-transform:uppercase;">${planLabel}</span></td>
                         <td style="color:var(--text-muted); font-size:12px;">${ts}</td>
-                        <td>${actionBtn}</td>
+                        <td><div style="display:flex; align-items:center; gap:6px;">${actionBtn}${deleteBtn}</div></td>
                     </tr>
                 `;
             }).join('');
@@ -664,6 +669,63 @@
         function changePage(delta) {
             currentPage += delta;
             loadHistoryData();
+        }
+
+        function clearLocalBrowserHistory() {
+            try {
+                const toRemove = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (k && (k === 'videolens_history_v1' || k.startsWith('videolens_history_v1_'))) {
+                        toRemove.push(k);
+                    }
+                }
+                toRemove.forEach(k => localStorage.removeItem(k));
+            } catch (e) {}
+        }
+
+        async function deleteHistoryItem(itemId) {
+            if (!itemId) return;
+            if (!confirm('Delete this history record?')) return;
+            try {
+                const res = await fetch(`/api/history/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    alert(err.error || 'Failed to delete history item.');
+                    return;
+                }
+                clearLocalBrowserHistory();
+                loadHistoryData();
+            } catch (e) {
+                alert('Failed to delete history item: ' + e.message);
+            }
+        }
+
+        async function deleteAllMyData(deleteAccount) {
+            const msg = deleteAccount
+                ? 'Permanently delete ALL your dossiers, history, and account? This cannot be undone.'
+                : 'Permanently delete ALL your saved dossiers and activity history?';
+            if (!confirm(msg)) return;
+            try {
+                const res = await fetch('/api/account/data', {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ delete_account: Boolean(deleteAccount) })
+                });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    alert(err.error || 'Deletion failed.');
+                    return;
+                }
+                clearLocalBrowserHistory();
+                if (deleteAccount) {
+                    window.location.href = '/';
+                } else {
+                    loadHistoryData();
+                }
+            } catch (e) {
+                alert('Deletion failed: ' + e.message);
+            }
         }
 
         function escHtml(str) {

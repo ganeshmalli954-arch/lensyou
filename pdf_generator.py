@@ -189,10 +189,11 @@ def generate_detailed_pdf(data: dict) -> io.BytesIO:
     video_title = sanitize_text(meta.get("title") or ov.get("title") or "YouTube Video Analysis")
     author = sanitize_text(meta.get("author") or ov.get("channel") or "Content Creator")
     duration = sanitize_text(meta.get("duration") or metrics.get("duration") or "N/A")
-    category = sanitize_text(ov.get("category") or "General")
-    content_type = sanitize_text(ov.get("content_type") or "Video")
-    overall_tone = sanitize_text(ov.get("overall_tone") or "Informative")
-    quality_score = metrics.get("quality_score", "8.5")
+    category = sanitize_text(ov.get("category") or "N/A")
+    content_type = sanitize_text(ov.get("content_type") or "N/A")
+    overall_tone = sanitize_text(ov.get("overall_tone") or "N/A")
+    q_raw = metrics.get("quality_score")
+    quality_score_display = f"{sanitize_text(q_raw)}/10" if q_raw not in (None, "", "N/A") else "N/A"
 
     # 1. TOP HEADER BANNER
     header_box = [
@@ -226,7 +227,7 @@ def generate_detailed_pdf(data: dict) -> io.BytesIO:
         ],
         [
             Paragraph(f"<b>Tone:</b> {overall_tone}", body_style),
-            Paragraph(f"<b>Quality Score:</b> {quality_score}/10", body_style),
+            Paragraph(f"<b>Quality Score:</b> {quality_score_display}", body_style),
             Paragraph(f"<b>Key Points:</b> {metrics.get('key_points_count', len(data.get('key_takeaways', [])))}", body_style),
             Paragraph(f"<b>Chapters:</b> {metrics.get('chapters_count', len(data.get('chapters', [])))}", body_style)
         ]
@@ -250,7 +251,7 @@ def generate_detailed_pdf(data: dict) -> io.BytesIO:
     story.append(Paragraph("1. EXECUTIVE SUMMARY", h1_style))
     story.append(HRFlowable(width="100%", thickness=1, color=color_accent, spaceBefore=1, spaceAfter=6))
     
-    summary_text = sanitize_text(ov.get("summary") or "No executive summary available.")
+    summary_text = sanitize_text(ov.get("summary") or "Executive summary unavailable.")
     for para in summary_text.split("\n\n"):
         if para.strip():
             story.append(Paragraph(para.strip(), body_style))
@@ -571,7 +572,8 @@ def generate_detailed_pdf(data: dict) -> io.BytesIO:
         for c in clips[:4]:
             t_range = f"{sanitize_text(c.get('start_time'))} - {sanitize_text(c.get('end_time'))}"
             ctitle = f"<b>{sanitize_text(c.get('title'))}</b><br/><i>\"{sanitize_text(c.get('hook'))}\"</i>"
-            vscore = f"<b>{c.get('viral_score', 90)}/100</b>"
+            raw_vs = c.get('viral_score')
+            vscore = f"<b>{sanitize_text(raw_vs)}/100</b>" if raw_vs not in (None, "", "N/A") else "N/A"
 
             clip_rows.append([
                 Paragraph(t_range, table_cell_bold),
@@ -625,13 +627,23 @@ def generate_detailed_pdf(data: dict) -> io.BytesIO:
     story.append(Paragraph("12. QUALITY SCORECARD & EXECUTIVE VERDICT", h1_style))
     story.append(HRFlowable(width="100%", thickness=1, color=color_accent, spaceBefore=1, spaceAfter=6))
 
-    if qs:
-        score_line = f"<b>Density:</b> {qs.get('density_score', 90)}/100 &nbsp;|&nbsp; <b>Clarity:</b> {qs.get('clarity_score', 92)}/100 &nbsp;|&nbsp; <b>Structure:</b> {qs.get('structure_score', 94)}/100 &nbsp;|&nbsp; <b>Engagement:</b> {qs.get('engagement_score', 87)}/100"
+    def _fmt_score(val):
+        return f"{sanitize_text(val)}/100" if val not in (None, "", "N/A") else "N/A"
+
+    if qs and any(qs.get(k) is not None for k in ('overall_score', 'density_score', 'clarity_score', 'structure_score', 'engagement_score')):
+        score_line = (
+            f"<b>Density:</b> {_fmt_score(qs.get('density_score'))} &nbsp;|&nbsp; "
+            f"<b>Clarity:</b> {_fmt_score(qs.get('clarity_score'))} &nbsp;|&nbsp; "
+            f"<b>Structure:</b> {_fmt_score(qs.get('structure_score'))} &nbsp;|&nbsp; "
+            f"<b>Engagement:</b> {_fmt_score(qs.get('engagement_score'))}"
+        )
         story.append(Paragraph(score_line, body_style))
 
         if qs.get("strengths"):
             str_list = " - " + "<br/> - ".join([sanitize_text(s) for s in qs.get("strengths", [])])
             story.append(Paragraph(f"<b>Core Content Strengths:</b><br/>{str_list}", body_style))
+    elif not exec_rec:
+        story.append(Paragraph("Quality scorecard unavailable for this analysis.", body_muted))
 
     if exec_rec:
         best_for = exec_rec.get("best_for", [])
@@ -666,9 +678,10 @@ def generate_detailed_pdf(data: dict) -> io.BytesIO:
         story.append(Paragraph("13. COPILOT GROUNDED BRIEFING & ESSENTIAL EVIDENCE Q&A", h1_style))
         story.append(HRFlowable(width="100%", thickness=1, color=color_accent, spaceBefore=1, spaceAfter=6))
         
-        fc_score = copilot_data.get("fact_check_score", 90)
+        fc_score = copilot_data.get("fact_check_score")
+        fc_display = f"{sanitize_text(fc_score)}/100" if fc_score not in (None, "", "N/A") else "N/A"
         tension = sanitize_text(copilot_data.get("key_tension", ""))
-        story.append(Paragraph(f"<b>Evidence Grounding Score:</b> {fc_score}/100", body_style))
+        story.append(Paragraph(f"<b>Evidence Grounding Score:</b> {fc_display}", body_style))
         if tension:
             story.append(Paragraph(f"<b>Analytical Nuance:</b> {tension}", body_style))
         story.append(Spacer(1, 4))

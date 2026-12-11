@@ -66,7 +66,9 @@ def start_job(job_id: str, **kwargs):
         kwargs.get('video_id', ''),
         kwargs.get('user_id'),
         kwargs.get('session_key'),
-        kwargs.get('key_pool')
+        kwargs.get('key_pool'),
+        kwargs.get('simulate_failures'),
+        kwargs.get('quota_session_key'),
     )
 
 def submit_or_attach(

@@ -34,23 +34,61 @@ def run_chapter_worker(
 
         # Guaranteed fallback if AI produced empty or invalid chapters
         if not chapters:
-            total_sec = dur_sec if dur_sec > 0 else 600
-            num_ch = min(8, max(4, int(total_sec / 300)))
-            step = total_sec / num_ch
-            chapters = []
-            for idx in range(num_ch):
-                s_sec = idx * step
-                e_sec = (idx + 1) * step if idx < num_ch - 1 else total_sec
-                chapters.append({
-                    "number": f"{idx + 1:02d}",
-                    "title": f"Phase {idx + 1}: Key Principles of {video_title[:30]}",
-                    "start_time": format_seconds(s_sec),
-                    "end_time": format_seconds(e_sec),
-                    "start_seconds": int(s_sec),
-                    "end_seconds": int(e_sec),
-                    "summary": f"Discussion covering topic segment {idx + 1}.",
-                    "key_points": [f"Core element {idx + 1}.1", f"Practical application {idx + 1}.2"]
-                })
+            valid_segs = [s for s in (segments or []) if isinstance(s, dict) and str(s.get("text", "")).strip()]
+            if valid_segs:
+                max_seg_end = max(
+                    (float(s.get("end", float(s.get("start", 0)) + float(s.get("duration", 0)))) for s in valid_segs),
+                    default=0.0
+                )
+                total_sec = dur_sec if dur_sec > 0 else max(int(max_seg_end), 60)
+                num_ch = min(8, max(2, min(len(valid_segs), int(total_sec / 300) if total_sec >= 600 else 4)))
+                chunk_size = max(1, len(valid_segs) // num_ch)
+                chapters = []
+                for idx in range(num_ch):
+                    start_i = idx * chunk_size
+                    if start_i >= len(valid_segs):
+                        break
+                    end_i = len(valid_segs) if idx == num_ch - 1 else min(len(valid_segs), (idx + 1) * chunk_size)
+                    chunk = valid_segs[start_i:end_i]
+                    if not chunk:
+                        continue
+                    s_sec = float(chunk[0].get("start", 0.0))
+                    last_seg = chunk[-1]
+                    e_sec = float(last_seg.get("end", float(last_seg.get("start", s_sec)) + float(last_seg.get("duration", 0.0))))
+                    if e_sec < s_sec:
+                        e_sec = s_sec
+                    excerpt = " ".join(str(s.get("text", "")).strip() for s in chunk[:2]).strip()
+                    short_excerpt = (excerpt[:80] + "...") if len(excerpt) > 80 else excerpt
+                    chapters.append({
+                        "number": f"{len(chapters) + 1:02d}",
+                        "title": f"Section {len(chapters) + 1} ({format_seconds(s_sec)} - {format_seconds(e_sec)})",
+                        "start_time": format_seconds(s_sec),
+                        "end_time": format_seconds(e_sec),
+                        "start_seconds": int(s_sec),
+                        "end_seconds": int(e_sec),
+                        "summary": short_excerpt or f"Transcript segment from {format_seconds(s_sec)} to {format_seconds(e_sec)}.",
+                        "key_points": [],
+                        "is_fallback": True
+                    })
+            else:
+                total_sec = dur_sec if dur_sec > 0 else 600
+                num_ch = min(8, max(4, int(total_sec / 300)))
+                step = total_sec / num_ch
+                chapters = []
+                for idx in range(num_ch):
+                    s_sec = idx * step
+                    e_sec = (idx + 1) * step if idx < num_ch - 1 else total_sec
+                    chapters.append({
+                        "number": f"{idx + 1:02d}",
+                        "title": f"Segment {idx + 1} ({format_seconds(s_sec)} - {format_seconds(e_sec)})",
+                        "start_time": format_seconds(s_sec),
+                        "end_time": format_seconds(e_sec),
+                        "start_seconds": int(s_sec),
+                        "end_seconds": int(e_sec),
+                        "summary": f"Time-indexed section covering {format_seconds(s_sec)} to {format_seconds(e_sec)}.",
+                        "key_points": [],
+                        "is_fallback": True
+                    })
 
         if not timeline:
             timeline = [
@@ -59,7 +97,8 @@ def run_chapter_worker(
                     "seconds": ch.get("start_seconds", 0),
                     "title": ch.get("title", "Chapter"),
                     "description": ch.get("summary", ""),
-                    "type": "key_moment"
+                    "type": "key_moment",
+                    **({"is_fallback": True} if ch.get("is_fallback") else {})
                 }
                 for ch in chapters
             ]
@@ -67,20 +106,7 @@ def run_chapter_worker(
         if not creator_repurposing or not isinstance(creator_repurposing, dict):
             raw_ch_lines = [f"{ch.get('start_time', '00:00')} {ch.get('title', '')}" for ch in chapters]
             creator_repurposing = {
-                "youtube_chapters_raw": "\n".join(raw_ch_lines),
-                "viral_clips": [
-                    {
-                        "title": f"Must-Watch: {chapters[0].get('title', 'Intro')}",
-                        "hook": "Here's what everyone needs to know...",
-                        "timestamp": "00:00",
-                        "duration": "60s"
-                    }
-                ],
-                "social_posts": {
-                    "twitter_thread": [f"1/ 5 essential takeaways from {video_title}:"],
-                    "linkedin_post": f"Key insights on {video_title}...",
-                    "newsletter_blurb": f"In this analysis of {video_title}..."
-                }
+                "youtube_chapters_raw": "\n".join(raw_ch_lines)
             }
         elif "youtube_chapters_raw" not in creator_repurposing or not creator_repurposing["youtube_chapters_raw"]:
             raw_ch_lines = [f"{ch.get('start_time', '00:00')} {ch.get('title', '')}" for ch in chapters]

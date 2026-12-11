@@ -87,6 +87,10 @@ def get_weekly_trending_podcasts(limit: int = 3) -> list:
                 SELECT video_id, title, author, duration, COUNT(*) as analysis_count
                 FROM videos
                 WHERE video_id IS NOT NULL AND video_id != ''
+                  AND (
+                      COALESCE(is_public, 0) = 1
+                      OR ((user_id IS NULL OR user_id = '') AND (session_key IS NULL OR session_key = ''))
+                  )
                 GROUP BY video_id
                 ORDER BY analysis_count DESC, created_at DESC
                 LIMIT ?

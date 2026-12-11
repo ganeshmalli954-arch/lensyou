@@ -17,12 +17,22 @@ def run_entity_worker(
     start_t = time.time()
 
     try:
-        entities = {}
-        knowledge_graph = {}
+        if (
+            not raw_analysis
+            or not isinstance(raw_analysis, dict)
+            or "error" in raw_analysis
+            or raw_analysis.get("_ai_failed")
+        ):
+            return WorkerResult(
+                module="entities",
+                success=False,
+                error="Entity extraction unavailable (upstream AI analysis failed)",
+                is_essential=False,
+                execution_time=time.time() - start_t
+            )
 
-        if raw_analysis and isinstance(raw_analysis, dict):
-            entities = raw_analysis.get("entities", {})
-            knowledge_graph = raw_analysis.get("knowledge_graph", {})
+        entities = raw_analysis.get("entities", {})
+        knowledge_graph = raw_analysis.get("knowledge_graph", {})
 
         if not entities or not isinstance(entities, dict):
             entities = {

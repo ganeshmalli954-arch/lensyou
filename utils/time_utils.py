@@ -2,13 +2,58 @@ import re
 
 def format_seconds(seconds: float) -> str:
     """Format seconds into HH:MM:SS or MM:SS."""
-    seconds = int(seconds)
+    try:
+        seconds = max(0, int(seconds))
+    except (TypeError, ValueError):
+        seconds = 0
     h = seconds // 3600
     m = (seconds % 3600) // 60
     s = seconds % 60
     if h > 0:
         return f"{h:02d}:{m:02d}:{s:02d}"
     return f"{m:02d}:{s:02d}"
+
+
+def normalize_stem(token: str) -> str:
+    """
+    Lightweight English suffix/stem normalization for tokens >= 4 chars.
+    Handles -ies -> -y, -es/-s plurals (preserving -e roots like failure/failures),
+    and -ed/-ing inflections so word-boundary matching handles morphological variants
+    without substring false positives.
+    """
+    w = (token or "").lower().strip()
+    if len(w) < 4:
+        return w
+
+    if w.endswith("ies") and len(w) >= 5:
+        w = w[:-3] + "y"
+    elif re.search(r'(?:ss|sh|ch|x|z)es$', w) and len(w) >= 5:
+        w = w[:-2]
+    elif w.endswith("ves") and len(w) >= 5:
+        w = w[:-3] + "f"
+    elif w.endswith("s") and not w.endswith(("ss", "us", "is")) and len(w) >= 4:
+        w = w[:-1]
+
+    if len(w) >= 5:
+        if w.endswith("ied"):
+            w = w[:-3] + "y"
+        elif w.endswith("ed") and len(w) >= 5:
+            w = w[:-2]
+            if w.endswith(("at", "iz", "ut")):
+                w = w + "e"
+        elif w.endswith("ing") and len(w) >= 6:
+            w = w[:-3]
+            if w.endswith(("at", "iz", "ut")):
+                w = w + "e"
+
+    return w
+
+
+def tokenize_word_boundaries(text: str) -> list:
+    """Extract lowercase word-boundary tokens [A-Za-z0-9_]+ from text."""
+    if not text:
+        return []
+    return re.findall(r'\b[A-Za-z0-9_]+\b', str(text).lower())
 
 def prepare_transcript_for_analysis(segments: list, max_chars: int = 500000) -> str:
     """
@@ -89,18 +134,29 @@ def search_transcript_segments(segments: list, query: str, max_segments: int = 1
 
     scored = []
     n = len(segments)
+    query_stems = [normalize_stem(t) for t in query_tokens]
+    phrase_pattern = None
+    if len(query_tokens) >= 2:
+        phrase_pattern = re.compile(
+            r'\b' + r'\s+'.join(re.escape(t) for t in query_tokens) + r'\b'
+        )
+
     for idx, seg in enumerate(segments):
         text = (seg.get('text') or '').lower()
         if not text:
             continue
         score = 0
-        # Exact phrase match bonus
-        clean_q = " ".join(query_tokens)
-        if clean_q in text:
+        # Exact word-bounded phrase match bonus
+        if phrase_pattern is not None and phrase_pattern.search(text):
             score += 10
-        # Token matches
-        for t in query_tokens:
-            if t in text:
+        elif len(query_tokens) == 1 and re.search(r'\b' + re.escape(query_tokens[0]) + r'\b', text):
+            score += 10
+
+        # Word-boundary + stem token matches
+        seg_tokens = set(tokenize_word_boundaries(text))
+        seg_stems = {normalize_stem(tok) for tok in seg_tokens}
+        for t, t_stem in zip(query_tokens, query_stems):
+            if t in seg_tokens or t_stem in seg_stems:
                 score += 3
         if score > 0:
             scored.append((score, idx))

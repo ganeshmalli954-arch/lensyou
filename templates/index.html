@@ -126,8 +126,8 @@
                     <span>📜</span> My History
                 </a>
                 <button class="action-btn" onclick="toggleHistoryDrawer()">Drawer <span id="historyBadge" class="history-badge">0</span></button>
-                <button class="action-btn" onclick="openCompareModal()">Compare</button>
                 <button class="action-btn" onclick="exportDetailedPDF()">Export</button>
+                <button class="action-btn" onclick="openPrivacyDataModal()" title="Manage privacy &amp; data deletion">🔒 Privacy</button>
                 <button class="support-amber-btn" onclick="openSupportModal()">☕ Support</button>
                 <div id="navUserSlot" style="display:inline-flex; align-items:center;">
                     <button class="action-btn" onclick="openAuthModal()">Sign In</button>
@@ -153,29 +153,32 @@
                         <button class="side-nav-btn" data-mode="learn" onclick="switchMainMode('learn')">
                             <span class="nav-icon">📚</span> Learn Mode
                         </button>
+                    </nav>
+                </div>
+
+                <div class="sidebar-section">
+                    <button type="button" class="sidebar-heading sidebar-advanced-toggle" id="sidebarAdvancedToggle" onclick="toggleSidebarAdvancedTools()" aria-expanded="false">
+                        <span>ADVANCED TOOLS</span>
+                        <span id="sidebarAdvancedArrow">▸</span>
+                    </button>
+                    <nav class="sidebar-nav" id="sidebarAdvancedToolsGroup" style="display:none;">
                         <button class="side-nav-btn" data-mode="create" onclick="switchMainMode('create')">
                             <span class="nav-icon">⚡</span> Create / Act Mode
                         </button>
                         <button class="side-nav-btn" data-mode="compare" onclick="switchMainMode('compare')">
                             <span class="nav-icon">⚖️</span> Compare Mode
                         </button>
-                    </nav>
-                </div>
-
-                <div class="sidebar-section">
-                    <div class="sidebar-heading">TOOLS & COPILOT</div>
-                    <nav class="sidebar-nav">
+                        <button class="side-nav-btn" data-mode="copilot" onclick="switchMainMode('copilot')">
+                            <span class="nav-icon">💬</span> Ask Video &amp; Evidence
+                        </button>
                         <button class="side-nav-btn" onclick="scrollToElement('section-videomap')">
                             <span class="nav-icon">🕸️</span> Video Map Graph
                         </button>
                         <button class="side-nav-btn" onclick="scrollToElement('section-multitrack')">
                             <span class="nav-icon">⏳</span> Multi-Track Timeline
                         </button>
-                        <button class="side-nav-btn" onclick="scrollToElement('section-transcript')">
+                        <button class="side-nav-btn" onclick="switchMainMode('understand'); document.getElementById('section-transcript')?.scrollIntoView({behavior:'smooth'});">
                             <span class="nav-icon">📝</span> Split Transcript
-                        </button>
-                        <button class="side-nav-btn" data-mode="copilot" onclick="switchMainMode('copilot')">
-                            <span class="nav-icon">💬</span> Ask Video & Evidence
                         </button>
                     </nav>
                 </div>
@@ -337,23 +340,31 @@
                                 <div class="cap-desc">3D Cards • Bloom's Quiz • Notes</div>
                                 <div class="cap-chips"><span class="cap-chip">Study</span><span class="cap-chip">Test</span></div>
                             </div>
-                            <div class="cap-card" onclick="handleCapCardClick('create')">
-                                <div class="cap-icon">⚡</div>
-                                <div class="cap-title">Create</div>
-                                <div class="cap-desc">Shorts • Hooks • Socials</div>
-                                <div class="cap-chips"><span class="cap-chip">Clips</span><span class="cap-chip">Viral</span></div>
-                            </div>
-                            <div class="cap-card" onclick="handleCapCardClick('compare')">
-                                <div class="cap-icon">⚖️</div>
-                                <div class="cap-title">Compare</div>
-                                <div class="cap-desc">Cross-Video Synthesis</div>
-                                <div class="cap-chips"><span class="cap-chip">Matrix</span><span class="cap-chip">Debate</span></div>
-                            </div>
-                            <div class="cap-card" onclick="handleCapCardClick('copilot')">
-                                <div class="cap-icon">💬</div>
-                                <div class="cap-title">Copilot</div>
-                                <div class="cap-desc">Evidence Grounded AI Chat</div>
-                                <div class="cap-chips"><span class="cap-chip">Q&A</span><span class="cap-chip">Sources</span></div>
+                        </div>
+                        <div class="more-capabilities-wrap" style="margin-bottom:28px;">
+                            <button type="button" id="moreCapabilitiesToggleBtn" class="more-capabilities-toggle" onclick="toggleMoreCapabilities()">
+                                <span>More Capabilities (Create, Compare, Copilot)</span>
+                                <span id="moreCapabilitiesArrow">▾</span>
+                            </button>
+                            <div id="moreCapabilitiesGrid" class="capabilities-grid capabilities-secondary-grid" style="display:none; margin-top:14px;">
+                                <div class="cap-card" onclick="handleCapCardClick('create')">
+                                    <div class="cap-icon">⚡</div>
+                                    <div class="cap-title">Create</div>
+                                    <div class="cap-desc">Shorts • Hooks • Socials</div>
+                                    <div class="cap-chips"><span class="cap-chip">Clips</span><span class="cap-chip">Viral</span></div>
+                                </div>
+                                <div class="cap-card" onclick="handleCapCardClick('compare')">
+                                    <div class="cap-icon">⚖️</div>
+                                    <div class="cap-title">Compare</div>
+                                    <div class="cap-desc">Cross-Video Synthesis</div>
+                                    <div class="cap-chips"><span class="cap-chip">Matrix</span><span class="cap-chip">Debate</span></div>
+                                </div>
+                                <div class="cap-card" onclick="handleCapCardClick('copilot')">
+                                    <div class="cap-icon">💬</div>
+                                    <div class="cap-title">Copilot</div>
+                                    <div class="cap-desc">Evidence Grounded AI Chat</div>
+                                    <div class="cap-chips"><span class="cap-chip">Q&amp;A</span><span class="cap-chip">Sources</span></div>
+                                </div>
                             </div>
                         </div>
 
@@ -564,16 +575,16 @@
 
                         <div class="video-hero-right">
                             <div class="hero-meta-row">
-                                <span class="badge category-badge" id="dashCategory">Technology</span>
-                                <span class="badge type-badge" id="dashContentType">Podcast (94% conf)</span>
-                                <span class="badge tone-badge" id="dashTone">Informative</span>
+                                <span class="badge category-badge" id="dashCategory">—</span>
+                                <span class="badge type-badge" id="dashContentType">—</span>
+                                <span class="badge tone-badge" id="dashTone">—</span>
                             </div>
 
-                            <h1 class="hero-video-title" id="dashTitle">Video Title</h1>
+                            <h1 class="hero-video-title" id="dashTitle">—</h1>
                             <div class="hero-channel-line">
-                                <span class="author-name" id="dashAuthor">Channel Name</span>
+                                <span class="author-name" id="dashAuthor">—</span>
                                 <span class="dot-sep">•</span>
-                                <span class="duration-tag" id="dashDuration">42:18</span>
+                                <span class="duration-tag" id="dashDuration">—</span>
                             </div>
 
                             <div class="hero-action-buttons">
@@ -583,7 +594,7 @@
                                 <a id="dashWatchBtn" href="#" target="_blank" class="btn-hero btn-primary-hero">
                                     <span>▶ Watch on YouTube</span>
                                 </a>
-                                <button class="btn-hero btn-secondary-hero" onclick="shareDossier(this)" title="Share public interactive dossier link">
+                                <button class="btn-hero btn-secondary-hero" id="shareDossierBtn" onclick="shareDossier(this)" title="Manage private/public sharing link">
                                     <span>🔗 Share Dossier</span>
                                 </button>
                                 <button class="btn-hero btn-accent-hero" onclick="exportDetailedPDF()" title="Download publication-grade PDF dossier">
@@ -594,6 +605,9 @@
                                 </button>
                                 <button class="btn-hero btn-secondary-hero" onclick="copyShareableSummary(this)" title="Copy executive intelligence dossier link">
                                     <span>📋 Copy Intelligence</span>
+                                </button>
+                                <button class="btn-hero btn-danger-hero" id="deleteDossierBtn" onclick="deleteCurrentDossier()" title="Permanently delete this dossier from your account">
+                                    <span>🗑️ Delete Dossier</span>
                                 </button>
                                 <button class="btn-hero btn-secondary-hero" onclick="openCommandPalette()">
                                     <span>⌘K Commands</span>
@@ -621,45 +635,13 @@
                         </div>
                     </div>
 
-                    <!-- Key Metrics Strip -->
                     <!-- Partial Delivery Warning Banner (Graceful Non-Destructive Status) -->
                     <div id="partialDeliveryBanner" class="partial-delivery-banner" style="display:none; margin: 16px 0; padding: 14px 18px; border-radius: 12px; background: rgba(234, 179, 8, 0.12); border: 1px solid rgba(234, 179, 8, 0.35); color: #fef08a; align-items: center; justify-content: space-between; gap: 12px;">
                         <div style="display:flex; align-items:center; gap:10px;">
                             <span style="font-size:20px;">⚠️</span>
-                            <span style="font-size:13px; line-height:1.4; color:#fef08a;"><strong>Video analysis ready (Partial Delivery):</strong> Core intelligence, executive thesis, full transcript, and timeline chapters are 100% verified. Auxiliary background modules experienced rate limits and were safely preserved.</span>
+                            <span id="partialDeliveryBannerText" style="font-size:13px; line-height:1.4; color:#fef08a;"><strong>Partial Delivery:</strong> Some modules completed while others were unavailable. Available sections are shown below.</span>
                         </div>
                         <button type="button" onclick="document.getElementById('partialDeliveryBanner').style.display='none'" style="background:transparent; border:none; color:#fef08a; font-size:16px; cursor:pointer; padding:4px 8px;">✕</button>
-                    </div>
-
-                    <!-- Specialized Intelligence Workflows (Academic, Business, Personal Learning) -->
-                    <div class="intelligence-workflows-bar mb-20" id="intelligenceWorkflowsBar">
-                        <div class="workflow-bar-header">
-                            <span class="workflow-title-label">🎯 Targeted Intelligence Workflow:</span>
-                            <span class="workflow-hint">Select your role to prioritize relevant insights, study notes, or business metrics</span>
-                        </div>
-                        <div class="workflow-pill-group">
-                            <button type="button" class="workflow-pill-btn active" id="wfBtnAcademic" onclick="switchIntelligenceWorkflow('academic')">
-                                <span class="wf-icon">🎓</span>
-                                <div class="wf-text-col">
-                                    <span class="wf-name">Academic Intelligence</span>
-                                    <span class="wf-badge">Study Notes • Concept Retention • Bloom's Quiz</span>
-                                </div>
-                            </button>
-                            <button type="button" class="workflow-pill-btn" id="wfBtnBusiness" onclick="switchIntelligenceWorkflow('business')">
-                                <span class="wf-icon">💼</span>
-                                <div class="wf-text-col">
-                                    <span class="wf-name">Business Intelligence</span>
-                                    <span class="wf-badge">Executive Thesis • Claims • Contradiction Radar</span>
-                                </div>
-                            </button>
-                            <button type="button" class="workflow-pill-btn" id="wfBtnPersonal" onclick="switchIntelligenceWorkflow('personal')">
-                                <span class="wf-icon">⚡</span>
-                                <div class="wf-text-col">
-                                    <span class="wf-name">Personal Learning</span>
-                                    <span class="wf-badge">Actionable Protocols • Habits • High-Impact Quotes</span>
-                                </div>
-                            </button>
-                        </div>
                     </div>
 
                     <div class="metrics-strip">
@@ -680,12 +662,12 @@
                             <div class="metric-label">Key Points</div>
                         </div>
                         <div class="metric-card">
-                            <div class="metric-value text-accent" id="metricQuality">88/100</div>
+                            <div class="metric-value text-accent" id="metricQuality">N/A</div>
                             <div class="metric-label">Quality Score</div>
                         </div>
                         <div class="metric-card">
-                            <div class="metric-value text-sentiment" id="metricSentiment">Positive</div>
-                            <div class="metric-label">Tone & Sentiment</div>
+                            <div class="metric-value text-sentiment" id="metricSentiment">N/A</div>
+                            <div class="metric-label">Tone &amp; Sentiment</div>
                         </div>
                     </div>
 
@@ -711,12 +693,12 @@
                         </div>
                     </div>
 
-                    <!-- 5-MODE PRIMARY SELECTOR BAR -->
+                    <!-- 3-MODE PRIMARY SELECTOR BAR -->
                     <div class="mode-selector-bar">
                         <button class="mode-tab-btn active" data-mode="understand" onclick="switchMainMode('understand')">
                             <span class="tab-icon">✦</span>
                             <span class="tab-title">Understand Mode</span>
-                            <span class="tab-sub">Overview • Timeline • Score</span>
+                            <span class="tab-sub">Overview • Chapters • Transcript</span>
                         </button>
                         <button class="mode-tab-btn" data-mode="research" onclick="switchMainMode('research')">
                             <span class="tab-icon">🔍</span>
@@ -727,21 +709,6 @@
                             <span class="tab-icon">📚</span>
                             <span class="tab-title">Learn Mode</span>
                             <span class="tab-sub">Notes • Flashcards • Quiz</span>
-                        </button>
-                        <button class="mode-tab-btn" data-mode="create" onclick="switchMainMode('create')">
-                            <span class="tab-icon">⚡</span>
-                            <span class="tab-title">Create / Act Mode</span>
-                            <span class="tab-sub">Shorts • Socials • Newsletter</span>
-                        </button>
-                        <button class="mode-tab-btn" data-mode="compare" onclick="switchMainMode('compare')">
-                            <span class="tab-icon">⚖️</span>
-                            <span class="tab-title">Compare Mode</span>
-                            <span class="tab-sub">Cross-Video Matrix</span>
-                        </button>
-                        <button class="mode-tab-btn" data-mode="copilot" onclick="switchMainMode('copilot')">
-                            <span class="tab-icon">💬</span>
-                            <span class="tab-title">Ask Video</span>
-                            <span class="tab-sub">Evidence Grounded AI</span>
                         </button>
                     </div>
 
@@ -757,19 +724,20 @@
                             <div class="glass-card summary-card mb-24">
                                 <div class="card-title-bar">
                                     <h3><span class="accent-sparkle">✦</span> AI Executive Intelligence &amp; Takeaways</h3>
-                                    <span class="pill-tag">High-Level Synthesis</span>
+                                    <span class="pill-tag" id="summaryGroundingBadge">High-Level Synthesis</span>
                                 </div>
                                 <div class="card-content-body">
                                     <div class="executive-summary-text" id="overviewSummaryText">
-                                        Executive intelligence notes will appear here...
+                                        Summary will appear after analysis.
                                     </div>
+                                    <div id="summaryEvidenceContainer" class="summary-evidence-container mt-16" style="display:none;"></div>
                                 </div>
                             </div>
 
                             <!-- 2. Key Takeaways Section -->
                             <div class="section-title-row">
                                 <h2>Key Strategic Takeaways</h2>
-                                <span class="section-subtitle">Ranked by importance (Critical • High • Medium) with evidence confidence</span>
+                                <span class="section-subtitle">Ranked by importance (Critical • High • Medium) with evidence grounding</span>
                             </div>
                             <div class="takeaways-grid" id="takeawaysGrid">
                                 <!-- Takeaways cards dynamically injected -->
@@ -814,8 +782,58 @@
                                 </div>
                             </div>
 
-                            <!-- 5. Active Learning Loop: Quick Quiz & 3D Flashcards -->
-                            <div class="glass-card mt-24" id="section-core-learning">
+                        </div>
+
+                        <!-- ========================================== -->
+                        <!-- MODE 2: RESEARCH MODE -->
+                        <!-- ========================================== -->
+                        <div class="mode-pane" id="pane-research">
+                            <div class="glass-card mb-24" id="primary-research-claims">
+                                <div class="card-title-bar">
+                                    <h3>🔍 Grounded Claims &amp; Assertions</h3>
+                                    <span class="pill-tag" id="primaryResearchClaimsBadge">0 Claims</span>
+                                </div>
+                                <div class="claims-filter-tabs mb-12">
+                                    <button class="claim-filter-btn active" onclick="filterClaims('all')">All (<span id="primaryClaimsTotalBadge">0</span>)</button>
+                                    <button class="claim-filter-btn" onclick="filterClaims('fact')">Facts</button>
+                                    <button class="claim-filter-btn" onclick="filterClaims('opinion')">Opinions</button>
+                                    <button class="claim-filter-btn" onclick="filterClaims('prediction')">Predictions</button>
+                                    <button class="claim-filter-btn" onclick="filterClaims('statistic')">Statistics</button>
+                                </div>
+                                <div class="claims-list" id="primaryResearchClaimsList"></div>
+                            </div>
+
+                            <div class="glass-card mb-24" id="primary-research-contradictions">
+                                <div class="card-title-bar">
+                                    <h3>⚠ Contradictions &amp; Nuance Verification</h3>
+                                    <span class="pill-tag">Cross-Timestamp Evidence</span>
+                                </div>
+                                <div class="contradictions-list" id="primaryResearchContradictionsList"></div>
+                            </div>
+
+                            <div class="glass-card mb-24" id="primary-research-entities">
+                                <div class="card-title-bar">
+                                    <h3>🏷️ Entity Intelligence</h3>
+                                    <span class="pill-tag">People • Organizations • Tools</span>
+                                </div>
+                                <div class="entities-three-col" id="primaryResearchEntitiesGrid"></div>
+                            </div>
+
+                            <div class="glass-card" id="primary-research-quotes">
+                                <div class="card-title-bar">
+                                    <h3>💬 Verbatim Quotes &amp; Key Statements</h3>
+                                    <span class="pill-tag">Spoken Evidence</span>
+                                </div>
+                                <div class="quotes-grid" id="primaryResearchQuotesList"></div>
+                            </div>
+                        </div>
+
+                        <!-- ========================================== -->
+                        <!-- MODE 3: LEARN MODE -->
+                        <!-- ========================================== -->
+                        <div class="mode-pane" id="pane-learn">
+                            <!-- Active Learning Loop: Quick Quiz & 3D Flashcards -->
+                            <div class="glass-card mb-24" id="section-core-learning">
                                 <div class="card-title-bar">
                                     <h3>🎯 Video Comprehension &amp; Active Recall</h3>
                                     <span class="pill-tag">Core Learning Loop</span>
@@ -825,19 +843,19 @@
                                     <div class="core-flashcards-box">
                                         <div class="card-subtitle-bar" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
                                             <h4 style="margin:0; font-size:14px; color:var(--text-primary);">🃏 Interactive Revision Flashcards</h4>
-                                            <span class="pill-tag" id="flashcardCounterBadge">Card 1 of 5</span>
+                                            <span class="pill-tag" id="flashcardCounterBadge">0 of 0</span>
                                         </div>
                                         <div class="flashcard-deck-wrapper">
                                             <div class="flashcard-scene" onclick="flipCurrentFlashcard()">
                                                 <div class="flashcard-card" id="activeFlashcard">
                                                     <div class="flashcard-face flashcard-front">
                                                         <div class="flashcard-tag" id="flashcardConceptTag">Concept</div>
-                                                        <div class="flashcard-text" id="flashcardFrontText">Question will appear here...</div>
+                                                        <div class="flashcard-text" id="flashcardFrontText">No flashcards available yet.</div>
                                                         <div class="flashcard-hint">Click card to reveal answer ↺</div>
                                                     </div>
                                                     <div class="flashcard-face flashcard-back">
                                                         <div class="flashcard-tag">Answer &amp; Explanation</div>
-                                                        <div class="flashcard-text" id="flashcardBackText">Answer will appear here...</div>
+                                                        <div class="flashcard-text" id="flashcardBackText">No answer available.</div>
                                                         <div class="flashcard-hint">Click card to flip back ↻</div>
                                                     </div>
                                                 </div>
@@ -872,8 +890,32 @@
                                 </div>
                             </div>
 
-                            <!-- F15: Secondary Advanced Research Tools Suite (Collapsible Drawer) -->
-                            <section class="advanced-research-section mt-32" id="advancedResearchSection">
+                            <div class="glass-card mb-24" id="primary-learn-definitions">
+                                <div class="card-title-bar">
+                                    <h3>📖 Key Definitions &amp; Concepts</h3>
+                                    <span class="pill-tag">Terminology</span>
+                                </div>
+                                <div class="definitions-grid" id="primaryLearnDefinitionsGrid"></div>
+                            </div>
+
+                            <div class="glass-card" id="primary-learn-studynotes">
+                                <div class="card-title-bar">
+                                    <h3>📝 Structured Study Notes</h3>
+                                    <button class="btn-hero btn-secondary-hero btn-sm" onclick="copyStudyNotes(this)">📋 Copy Notes</button>
+                                </div>
+                                <div class="study-notes-container" id="primaryLearnStudyNotesContainer"></div>
+                            </div>
+                        </div>
+
+                        <!-- Hidden anchors for secondary mode backward compatibility -->
+                        <div id="pane-create" style="display:none;"></div>
+                        <div id="pane-compare" style="display:none;"></div>
+                        <div id="pane-copilot" style="display:none;"></div>
+
+                    </div>
+
+                    <!-- F15: Secondary Advanced Research Tools Suite (Collapsible Drawer) -->
+                    <section class="advanced-research-section mt-32" id="advancedResearchSection">
                                 <!-- Collapsible Drawer Toggle Card -->
                                 <div class="advanced-tools-toggle-card" id="advancedToolsToggleCard" onclick="toggleAdvancedResearchTools()" role="button" aria-expanded="false" aria-controls="advancedToolsDrawerContent" tabindex="0">
                                     <div class="toggle-card-left">
@@ -935,7 +977,7 @@
                                             <div class="concept-detail-box" id="conceptDetailBox" style="display:none;">
                                                 <div class="concept-detail-header">
                                                     <h4 id="selectedConceptTitle">Concept Name</h4>
-                                                    <span class="pill-tag" id="selectedConceptCount">Mentioned 5 times</span>
+                                                    <span class="pill-tag" id="selectedConceptCount">—</span>
                                                 </div>
                                                 <div class="concept-timestamps-row" id="conceptTimestampsRow"></div>
                                             </div>
@@ -986,7 +1028,7 @@
                                                 <div class="card-title-bar" onclick="toggleAdvancedTool('section-scorecard')" style="cursor:pointer;">
                                                     <h3>📊 Video Quality Scorecard</h3>
                                                     <div>
-                                                        <span class="pill-tag" id="scorecardOverallBadge">Overall: 88/100</span>
+                                                        <span class="pill-tag" id="scorecardOverallBadge">Overall: N/A</span>
                                                         <span class="advanced-tool-badge">Secondary Tool ▾</span>
                                                     </div>
                                                 </div>
@@ -1007,7 +1049,7 @@
                                                     <svg id="engagementSvg" class="engagement-svg" viewBox="0 0 500 160" preserveAspectRatio="none"></svg>
                                                 </div>
                                                 <div class="peak-moment-card mt-12" id="peakMomentCard">
-                                                    <strong>Peak Moment:</strong> <span id="peakMomentText">Identified turning point...</span>
+                                                    <strong>Peak Moment:</strong> <span id="peakMomentText">—</span>
                                                 </div>
                                             </div>
                                         </div>
@@ -1277,24 +1319,13 @@
                                                     <h3>⏱️ YouTube Description Chapters</h3>
                                                     <button class="btn-hero btn-secondary-hero btn-sm" onclick="copyYouTubeChapters(this); event.stopPropagation();">📋 Copy Chapters</button>
                                                 </div>
-                                                <pre class="raw-chapters-box" id="rawChaptersBox">00:00 Introduction</pre>
+                                                <pre class="raw-chapters-box" id="rawChaptersBox">No chapters available.</pre>
                                             </div>
                                         </div>
                                     </div>
 
                                 </div>
                             </section>
-
-                        </div>
-
-                        <!-- Hidden anchors for backward compatibility -->
-                        <div id="pane-learn" style="display:none;"></div>
-                        <div id="pane-research" style="display:none;"></div>
-                        <div id="pane-create" style="display:none;"></div>
-                        <div id="pane-compare" style="display:none;"></div>
-                        <div id="pane-copilot" style="display:none;"></div>
-
-                    </div>
                 </section>
 
             
@@ -1330,8 +1361,8 @@
                 <div id="upgradeModal" class="modal-backdrop" onclick="if(event.target === this) closeUpgradeModal()">
                     <div class="modal-card" style="max-width: 580px;">
                         <button class="modal-close" onclick="closeUpgradeModal()">×</button>
-                        <h2 class="modal-title-center">Select Intelligence Tier</h2>
-                        <p class="modal-subtitle-center" style="margin-bottom:20px;">Enforced server-side quotas with permanent history retention</p>
+                        <h2 class="modal-title-center">Select Credit Pack</h2>
+                        <p class="modal-subtitle-center" style="margin-bottom:20px;">Usage-based credits (1 credit per 15-min block) • Enforced server-side</p>
                         <!-- Currency / Region Interactive Segmented Toggle -->
                         <div class="pricing-region-toggle-wrap" style="display:flex; justify-content:center; margin-bottom:18px;">
                             <div class="pricing-region-toggle" style="display:inline-flex; background:rgba(255,255,255,0.06); border:1px solid var(--border); border-radius:9999px; padding:3px;">
@@ -1346,24 +1377,25 @@
 
                         <div class="upgrade-plans-grid" style="grid-template-columns: repeat(3, 1fr); gap: 12px;">
                             <div class="glass-card upgrade-plan-card">
-                                <div class="upgrade-plan-name">10-Video Pack</div>
+                                <div class="upgrade-plan-name">10-Credit Pack</div>
                                 <div class="upgrade-plan-price plan-price-pack10">₹50</div>
-                                <div style="font-size:11px; color:var(--text-muted); margin: 8px 0;">+10 Extra Analyses<br>50 History Retention<br>Priority AI Inference</div>
-                                <button onclick="initiatePlanPurchase('pack10')" class="upgrade-plan-btn btn-warning-plan plan-btn-pack10" style="cursor:pointer; border:none; width:100%;">Upgrade ₹50</button>
+                                <div style="font-size:11px; color:var(--text-muted); margin: 8px 0;">+10 Credits<br>1 credit per 15-min block<br>50 History Retention</div>
+                                <button onclick="initiatePlanPurchase('pack10')" class="upgrade-plan-btn btn-warning-plan plan-btn-pack10" style="cursor:pointer; border:none; width:100%;">Buy 10 Credits (₹50)</button>
                             </div>
                             <div class="glass-card upgrade-plan-card featured">
-                                <div class="upgrade-plan-name">50-Video Pack</div>
+                                <div class="upgrade-plan-name">50-Credit Pack</div>
                                 <div class="upgrade-plan-price plan-price-pack50">₹70</div>
-                                <div style="font-size:11px; color:var(--text-muted); margin: 8px 0;">+50 Extra Analyses<br>100 History Retention<br>Priority AI Inference</div>
-                                <button onclick="initiatePlanPurchase('pack50')" class="upgrade-plan-btn btn-primary-plan plan-btn-pack50" style="cursor:pointer; border:none; width:100%;">Upgrade ₹70</button>
+                                <div style="font-size:11px; color:var(--text-muted); margin: 8px 0;">+50 Credits<br>1 credit per 15-min block<br>100 History Retention</div>
+                                <button onclick="initiatePlanPurchase('pack50')" class="upgrade-plan-btn btn-primary-plan plan-btn-pack50" style="cursor:pointer; border:none; width:100%;">Buy 50 Credits (₹70)</button>
                             </div>
                             <div class="glass-card upgrade-plan-card">
-                                <div class="upgrade-plan-name">Unlimited Pro</div>
-                                <div class="upgrade-plan-price plan-price-unlimited">₹99</div>
-                                <div style="font-size:11px; color:var(--text-muted); margin: 8px 0;">Unlimited Analyses<br>500 History Retention<br>Grounded Copilot<br>PDF Dossiers</div>
-                                <button onclick="initiatePlanPurchase('unlimited')" class="upgrade-plan-btn btn-gradient-plan plan-btn-unlimited" style="cursor:pointer; border:1px solid rgba(255,255,255,0.25); width:100%; background:linear-gradient(135deg, #6366F1 0%, #8B5CF6 50%, #EC4899 100%) !important; color:#FFFFFF !important; font-weight:700 !important; padding:10px; border-radius:8px; box-shadow:0 4px 16px rgba(139,92,246,0.45); font-size:13px;">Upgrade ₹99/mo</button>
+                                <div class="upgrade-plan-name">Pro 120 Credit Pack</div>
+                                <div class="upgrade-plan-price plan-price-pro120">₹99</div>
+                                <div style="font-size:11px; color:var(--text-muted); margin: 8px 0;">120 credits<br>1 credit per 15-min block<br>500 History Retention • PDF Dossiers</div>
+                                <button onclick="initiatePlanPurchase('pro120')" class="upgrade-plan-btn btn-gradient-plan plan-btn-pro120" style="cursor:pointer; border:1px solid rgba(255,255,255,0.25); width:100%; background:linear-gradient(135deg, #6366F1 0%, #8B5CF6 50%, #EC4899 100%) !important; color:#FFFFFF !important; font-weight:700 !important; padding:10px; border-radius:8px; box-shadow:0 4px 16px rgba(139,92,246,0.45); font-size:12px;">Pro 120 Credit Pack (₹99)</button>
                             </div>
                         </div>
+                        <p style="margin-top:10px; text-align:center; font-size:11px; color:var(--text-muted);">Pro 120 Credit Pack (₹99 / $4.99 — 120 credits, 1 credit per 15-min block)</p>
 
                         <!-- Dynamic Region Payment Note -->
                         <div id="pricingPaymentMethodNote" style="margin-top:14px; text-align:center; font-size:11.5px; color:var(--text-secondary);">
@@ -1387,9 +1419,9 @@
                         </div>
 
                         <div class="upgrade-redeem-box" style="margin-top:16px;">
-                            <p class="upgrade-redeem-label">Have a VIP voucher or code? Enter below:</p>
+                            <p class="upgrade-redeem-label">Have a credit voucher or promo code? Enter below:</p>
                             <div class="upgrade-redeem-row">
-                                <input type="text" id="redeemCodeInput" class="upgrade-redeem-input" placeholder="e.g. VIP-UNLIMITED, OWNER-ACCESS-2026">
+                                <input type="text" id="redeemCodeInput" class="upgrade-redeem-input" placeholder="Enter voucher or credit code">
                                 <button class="btn-primary" onclick="redeemCode()">Redeem Code</button>
                             </div>
                         </div>
@@ -1442,35 +1474,45 @@
 
                 <!-- Quick Share Dossier Modal -->
                 <div id="shareModal" class="modal-backdrop" onclick="if(event.target === this) closeShareModal()">
-                    <div class="modal-card" style="max-width: 480px;">
+                    <div class="modal-card" style="max-width: 500px;">
                         <button class="modal-close" onclick="closeShareModal()">×</button>
-                        <div style="display:flex; align-items:center; gap:10px; margin-bottom:12px;">
-                            <div style="width:36px; height:36px; border-radius:8px; background:rgba(255,255,255,0.06); display:flex; align-items:center; justify-content:center; font-size:18px;">🔗</div>
-                            <div>
-                                <h3 style="margin:0; font-size:17px; font-weight:700; color:#fff;">Share Intelligence Dossier</h3>
-                                <p style="margin:2px 0 0 0; font-size:12px; color:var(--text-muted);" id="shareModalSubtitle">Public interactive dossier link</p>
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
+                            <div style="display:flex; align-items:center; gap:10px;">
+                                <div style="width:36px; height:36px; border-radius:8px; background:rgba(255,255,255,0.06); display:flex; align-items:center; justify-content:center; font-size:18px;">🔗</div>
+                                <div>
+                                    <h3 style="margin:0; font-size:17px; font-weight:700; color:#fff;">Share Intelligence Dossier</h3>
+                                    <p style="margin:2px 0 0 0; font-size:12px; color:var(--text-muted);" id="shareModalSubtitle">Private by default until you create a share link</p>
+                                </div>
                             </div>
+                            <span id="shareStatusBadge" class="badge" style="font-size:11px; padding:4px 10px;">🔒 Private (Only You)</span>
                         </div>
 
-                        <div style="background:var(--bg-elevated); border:1px solid var(--border-ui); border-radius:8px; padding:10px 12px; display:flex; align-items:center; gap:8px; margin:16px 0;">
+                        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+                            <button type="button" id="btnEnableShareLink" onclick="toggleDossierShare(true)" class="btn-hero btn-primary-hero btn-sm">🔗 Create / Enable Share Link</button>
+                            <button type="button" id="btnRevokeShareLink" onclick="revokeDossierShare()" class="btn-hero btn-danger-hero btn-sm" style="display:none;">🚫 Revoke Link</button>
+                        </div>
+
+                        <div id="shareUrlBox" style="background:var(--bg-elevated); border:1px solid var(--border-ui); border-radius:8px; padding:10px 12px; display:none; align-items:center; gap:8px; margin:12px 0;">
                             <input type="text" id="shareModalUrlInput" readonly style="flex:1; background:transparent; border:none; color:var(--text-primary); font-size:12px; font-family:monospace; outline:none;" value="">
                             <button id="shareModalCopyBtn" onclick="copyShareUrlFromModal(this)" style="padding:6px 12px; background:#fff; color:#09090B; border:none; border-radius:6px; font-size:11px; font-weight:700; cursor:pointer;">Copy</button>
                         </div>
 
-                        <div style="font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:0.5px; color:var(--text-muted); margin-bottom:10px;">Quick Share Options</div>
-                        <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:8px; margin-bottom:16px;">
-                            <button onclick="shareVia('whatsapp')" style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px; background:rgba(37, 211, 102, 0.12); border:1px solid rgba(37, 211, 102, 0.3); border-radius:8px; color:#25D366; font-size:12px; font-weight:600; cursor:pointer;">
-                                <span>💬 WhatsApp</span>
-                            </button>
-                            <button onclick="shareVia('twitter')" style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px; background:rgba(255, 255, 255, 0.08); border:1px solid rgba(255, 255, 255, 0.2); border-radius:8px; color:#fff; font-size:12px; font-weight:600; cursor:pointer;">
-                                <span>𝕏 Post on X</span>
-                            </button>
-                            <button onclick="shareVia('linkedin')" style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px; background:rgba(10, 102, 194, 0.15); border:1px solid rgba(10, 102, 194, 0.3); border-radius:8px; color:#38bdf8; font-size:12px; font-weight:600; cursor:pointer;">
-                                <span>💼 LinkedIn</span>
-                            </button>
-                            <button onclick="shareVia('summary')" style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px; background:rgba(255, 255, 255, 0.05); border:1px solid var(--border-ui); border-radius:8px; color:var(--text-secondary); font-size:12px; font-weight:600; cursor:pointer;">
-                                <span>📋 Copy Intelligence</span>
-                            </button>
+                        <div id="shareSocialSection" style="display:none;">
+                            <div style="font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:0.5px; color:var(--text-muted); margin-bottom:10px;">Quick Share Options</div>
+                            <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:8px; margin-bottom:16px;">
+                                <button onclick="shareVia('whatsapp')" style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px; background:rgba(37, 211, 102, 0.12); border:1px solid rgba(37, 211, 102, 0.3); border-radius:8px; color:#25D366; font-size:12px; font-weight:600; cursor:pointer;">
+                                    <span>💬 WhatsApp</span>
+                                </button>
+                                <button onclick="shareVia('twitter')" style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px; background:rgba(255, 255, 255, 0.08); border:1px solid rgba(255, 255, 255, 0.2); border-radius:8px; color:#fff; font-size:12px; font-weight:600; cursor:pointer;">
+                                    <span>𝕏 Post on X</span>
+                                </button>
+                                <button onclick="shareVia('linkedin')" style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px; background:rgba(10, 102, 194, 0.15); border:1px solid rgba(10, 102, 194, 0.3); border-radius:8px; color:#38bdf8; font-size:12px; font-weight:600; cursor:pointer;">
+                                    <span>💼 LinkedIn</span>
+                                </button>
+                                <button onclick="shareVia('summary')" style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px; background:rgba(255, 255, 255, 0.05); border:1px solid var(--border-ui); border-radius:8px; color:var(--text-secondary); font-size:12px; font-weight:600; cursor:pointer;">
+                                    <span>📋 Copy Intelligence</span>
+                                </button>
+                            </div>
                         </div>
                         <div id="nativeShareRow" style="display:none; margin-top:8px;">
                             <button onclick="triggerNativeShare()" style="width:100%; padding:9px; background:transparent; border:1px dashed var(--border-ui); border-radius:8px; color:var(--text-muted); font-size:12px; cursor:pointer;">
@@ -1480,15 +1522,33 @@
                     </div>
                 </div>
 
+                <!-- Privacy & Data Deletion Modal -->
+                <div id="privacyDataModal" class="modal-backdrop" onclick="if(event.target === this) closePrivacyDataModal()">
+                    <div class="modal-card" style="max-width: 480px;">
+                        <button class="modal-close" onclick="closePrivacyDataModal()">×</button>
+                        <h2 class="modal-title-center" style="text-align:left; font-size:20px;">🔒 Privacy &amp; Data Controls</h2>
+                        <p class="modal-subtitle-center" style="text-align:left; margin-bottom:16px;">Your dossiers are private by default and isolated to your account. Manage or permanently delete your data below.</p>
+                        <div style="display:flex; flex-direction:column; gap:10px;">
+                            <button type="button" onclick="clearUserLocalHistory(); showToast('✓ Cleared local browser cache.', 'success');" class="btn-hero btn-secondary-hero" style="justify-content:center;">
+                                🧹 Clear Local Browser Cache
+                            </button>
+                            <button type="button" onclick="deleteAccountData(false)" class="btn-hero btn-danger-hero" style="justify-content:center;">
+                                🗑️ Delete All My Dossiers &amp; History
+                            </button>
+                            <button type="button" onclick="deleteAccountData(true)" class="btn-hero btn-danger-hero" style="justify-content:center; background:rgba(239,68,68,0.22); border-color:rgba(239,68,68,0.5);">
+                                ⚠️ Delete My Data &amp; Account Permanently
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
             </main>
 
             <!-- Bottom Nav for Mobile -->
             <nav class="bottom-nav" style="display:none;">
-                <button class="bottom-nav-tab" data-mode="understand">✦</button>
+                <button class="bottom-nav-tab active" data-mode="understand">✦</button>
                 <button class="bottom-nav-tab" data-mode="research">🔍</button>
                 <button class="bottom-nav-tab" data-mode="learn">📚</button>
-                <button class="bottom-nav-tab" data-mode="create">⚡</button>
-                <button class="bottom-nav-tab" data-mode="copilot">💬</button>
             </nav>
 
         </div>
@@ -1583,9 +1643,9 @@
                 <button class="modal-close" onclick="closeEvidenceInspector()">×</button>
                 <div class="inspector-header">
                     <div class="inspector-badge-row">
-                        <span class="badge" id="inspStatusBadge">✓ Verified (100% Boundary)</span>
-                        <span class="badge" id="inspConfidenceBadge">94% Confidence</span>
-                        <span class="badge" id="inspTierBadge">Analysis Tier</span>
+                        <span class="badge" id="inspStatusBadge">Status: N/A</span>
+                        <span class="badge" id="inspConfidenceBadge">Confidence: N/A</span>
+                        <span class="badge" id="inspTierBadge">Evidence</span>
                     </div>
                     <h3 class="inspector-title" id="inspTitle">Evidence Confidence Breakdown</h3>
                 </div>
@@ -1594,12 +1654,12 @@
                     <div class="inspector-section">
                         <div class="inspector-label">ORIGINAL SPOKEN TRANSCRIPT EXCERPT</div>
                         <div class="inspector-quote-box" id="inspTranscriptBox">
-                            <p id="inspTranscriptText">"Spoken excerpt will appear here..."</p>
+                            <p id="inspTranscriptText">No spoken excerpt available.</p>
                             <div class="inspector-quote-footer">
                                 <button class="timestamp-pill" id="inspTimestampBtn" onclick="jumpToSecond(0)">
                                     <span>▶</span> <span id="inspTimestampText">00:00</span>
                                 </button>
-                                <span class="inspector-speaker" id="inspSpeakerText">Speaker: Author</span>
+                                <span class="inspector-speaker" id="inspSpeakerText">Speaker: N/A</span>
                             </div>
                         </div>
                     </div>
@@ -1615,15 +1675,15 @@
                         <div class="inspector-label">VERIFICATION INTEGRITY METRICS</div>
                         <div class="inspector-metrics-grid">
                             <div class="insp-metric-tile">
-                                <span class="insp-tile-val" id="inspBoundaryScore">100%</span>
+                                <span class="insp-tile-val" id="inspBoundaryScore">N/A</span>
                                 <span class="insp-tile-lbl">Transcript Boundary</span>
                             </div>
                             <div class="insp-metric-tile">
-                                <span class="insp-tile-val" id="inspFidelityScore">High</span>
+                                <span class="insp-tile-val" id="inspFidelityScore">N/A</span>
                                 <span class="insp-tile-lbl">Grounding Fidelity</span>
                             </div>
                             <div class="insp-metric-tile">
-                                <span class="insp-tile-val" id="inspAttributionScore">Attributed</span>
+                                <span class="insp-tile-val" id="inspAttributionScore">N/A</span>
                                 <span class="insp-tile-lbl">Speaker Origin</span>
                             </div>
                         </div>

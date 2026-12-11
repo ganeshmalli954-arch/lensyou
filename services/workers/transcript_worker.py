@@ -46,6 +46,7 @@ def run_transcript_worker(video_id: str, metadata: Optional[Dict[str, Any]] = No
     video_title = metadata.get("title", f"YouTube Video ({video_id})")
     author_name = metadata.get("author", "Content Creator")
     if (transcript_res.get("is_synthesized") or len(segments) <= 2) and final_secs > 120:
+        transcript_res["is_synthesized"] = True
         num_phases = min(12, max(4, int(final_secs / 600)))
         step = final_secs / num_phases
         phase_labels = [
@@ -77,12 +78,17 @@ def run_transcript_worker(video_id: str, metadata: Optional[Dict[str, Any]] = No
                 "duration": t_dur,
                 "end": t_end,
                 "timestamp": format_seconds(t_start),
-                "speaker": ""
+                "speaker": "",
+                "is_synthesized": True
             })
         transcript_res["segments"] = new_segments
         segments = new_segments
 
     segments = normalize_transcript_segments(segments, video_id)
+    if transcript_res.get("is_synthesized"):
+        for seg in segments:
+            if isinstance(seg, dict):
+                seg["is_synthesized"] = True
     transcript_res["segments"] = segments
 
     ui_sample = prepare_ui_transcript_sample(segments, max_snippets=2500)

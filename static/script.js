@@ -13,15 +13,37 @@ let isAnalyzing = false;
 let lastAttemptedUrl = '';
 let selectedConceptId = null;
 
-// LocalStorage key for session history
-const STORAGE_KEY = 'videolens_history_v1';
+// LocalStorage key for session history (scoped by user ID / guest)
+const LEGACY_STORAGE_KEY = 'videolens_history_v1';
+let currentUser = null;
 
-document.addEventListener('DOMContentLoaded', () => {
-    initHistory();
+function getHistoryStorageKey() {
+    return `videolens_history_v1_${currentUser && currentUser.id ? currentUser.id : 'guest'}`;
+}
+
+function clearUserLocalHistory(purgeAll = false) {
+    try {
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+        if (purgeAll) {
+            const toRemove = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && k.startsWith('videolens_history_v1_')) toRemove.push(k);
+            }
+            toRemove.forEach(k => localStorage.removeItem(k));
+        } else {
+            localStorage.removeItem(getHistoryStorageKey());
+        }
+    } catch (e) {}
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    try { localStorage.removeItem(LEGACY_STORAGE_KEY); } catch (e) {}
     setupEventListeners();
     setupCommandPalette();
     updateUsageCounter();
-    loadUserState();
+    await loadUserState();
+    initHistory();
     checkCookieConsent();
     checkDossierUrlOnLoad();
     const savedRegion = localStorage.getItem('lensyou_region');
@@ -111,6 +133,8 @@ function setupEventListeners() {
             closeUpgradeModal();
             closeSupportModal();
             closeShareModal();
+            closeEvidenceInspector();
+            closePrivacyDataModal();
         }
     });
 }
@@ -618,8 +642,27 @@ function formatInlineMarkdown(str) {
     return s;
 }
 
-// ===== 6-Mode Primary Navigation =====
-// ===== 6-Mode Primary Navigation & View Modes =====
+function toggleMoreCapabilities() {
+    const grid = document.getElementById('moreCapabilitiesGrid');
+    const arrow = document.getElementById('moreCapabilitiesArrow');
+    if (!grid) return;
+    const isHidden = grid.style.display === 'none' || !grid.style.display;
+    grid.style.display = isHidden ? 'grid' : 'none';
+    if (arrow) arrow.textContent = isHidden ? '▴' : '▾';
+}
+
+function toggleSidebarAdvancedTools() {
+    const group = document.getElementById('sidebarAdvancedToolsGroup');
+    const toggleBtn = document.getElementById('sidebarAdvancedToggle');
+    const arrow = document.getElementById('sidebarAdvancedArrow');
+    if (!group) return;
+    const isHidden = group.style.display === 'none' || !group.style.display;
+    group.style.display = isHidden ? 'flex' : 'none';
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
+    if (arrow) arrow.textContent = isHidden ? '▾' : '▸';
+}
+
+// ===== 3-Mode Primary Navigation & View Modes =====
 function switchMainMode(modeKey) {
     // 1. Update Mode Tabs Bar
     document.querySelectorAll('.mode-tab-btn').forEach(btn => {
@@ -636,35 +679,34 @@ function switchMainMode(modeKey) {
         tab.classList.toggle('active', tab.getAttribute('data-mode') === modeKey);
     });
 
-    // 4. Activate Mode Panes (support consolidated pane-understand)
+    const isPrimaryMode = (modeKey === 'understand' || modeKey === 'research' || modeKey === 'learn');
+
+    // 4. Activate Mode Panes cleanly without expanding advanced tools for primary modes
     document.querySelectorAll('.mode-pane').forEach(pane => {
-        const isTarget = pane.id === 'pane-' + modeKey || pane.id === 'pane-understand';
-        pane.classList.toggle('active', isTarget);
+        if (isPrimaryMode) {
+            pane.classList.toggle('active', pane.id === 'pane-' + modeKey);
+        } else {
+            pane.classList.toggle('active', pane.id === 'pane-understand');
+        }
     });
 
-    // 5. Intelligent Routing across Core Executive and Advanced Secondary Tools
-    if (modeKey === 'understand') {
-        setDashboardViewMode('core');
-        window.scrollTo({ top: 380, behavior: 'smooth' });
-    } else if (modeKey === 'learn') {
-        const learnEl = document.getElementById('section-core-learning') || document.getElementById('pane-learn');
-        if (learnEl) learnEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else {
-        setDashboardViewMode('advanced');
-        ensureAdvancedToolsExpanded();
-        if (modeKey === 'research') {
-            switchAdvancedSubtool('contradictions');
-        } else if (modeKey === 'create') {
-            switchAdvancedSubtool('exports');
-        } else if (modeKey === 'compare') {
-            switchAdvancedSubtool('copilot');
-            populateCompareDropdown();
-        } else if (modeKey === 'copilot') {
-            switchAdvancedSubtool('copilot');
-        }
-        const drawerEl = document.getElementById('advancedResearchSection');
-        if (drawerEl) drawerEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (isPrimaryMode) {
+        return;
     }
+
+    // 5. Secondary / Advanced Tools Routing (create, compare, copilot)
+    setDashboardViewMode('advanced');
+    ensureAdvancedToolsExpanded();
+    if (modeKey === 'create') {
+        switchAdvancedSubtool('exports');
+    } else if (modeKey === 'compare') {
+        switchAdvancedSubtool('copilot');
+        populateCompareDropdown();
+    } else if (modeKey === 'copilot') {
+        switchAdvancedSubtool('copilot');
+    }
+    const drawerEl = document.getElementById('advancedResearchSection');
+    if (drawerEl) drawerEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function handleCapCardClick(mode) {
@@ -698,24 +740,64 @@ function resetProgressiveModules() {
     };
     const feed = document.getElementById('progressiveDeliveryFeed');
     if (feed) feed.style.display = 'none';
+    const countEl = document.getElementById('modulesCompletedCount');
+    if (countEl) countEl.textContent = '0 of 4 core modules ready';
+    const partialBanner = document.getElementById('partialDeliveryBanner');
+    if (partialBanner) partialBanner.style.display = 'none';
+
+    const defaultLabels = {
+        Metadata: '✓ Metadata Verified',
+        Transcript: '✓ Transcript Resolved',
+        Summary: '✓ Executive Summary Ready',
+        Chapters: '✓ Timeline & Chapters Ready'
+    };
     ['Metadata', 'Transcript', 'Summary', 'Chapters'].forEach(m => {
         const card = document.getElementById('progCard' + m);
         if (card) {
             card.style.display = 'none';
-            card.classList.remove('prog-card-pop');
+            card.classList.remove('prog-card-pop', 'prog-card-failed');
+            const badge = card.querySelector('.prog-card-badge');
+            if (badge) {
+                badge.textContent = defaultLabels[m];
+                badge.style.color = '#22C55E';
+            }
         }
     });
 }
 
-function updateProgressiveModulesUI(modules) {
-    if (!modules || typeof modules !== 'object') return;
+function _setProgCardStatusBadge(cardEl, status, defaultLabel) {
+    if (!cardEl) return;
+    const badge = cardEl.querySelector('.prog-card-badge');
+    if (!badge) return;
+    if (status === 'FAILED') {
+        badge.textContent = '✕ Module Failed';
+        badge.style.color = '#EF4444';
+        cardEl.classList.add('prog-card-failed');
+    } else if (status === 'SKIPPED') {
+        badge.textContent = '⊘ Skipped';
+        badge.style.color = '#F59E0B';
+    } else if (status === 'RUNNING') {
+        badge.textContent = '● Running...';
+        badge.style.color = '#8B7CFF';
+    } else {
+        badge.textContent = defaultLabel;
+        badge.style.color = '#22C55E';
+        cardEl.classList.remove('prog-card-failed');
+    }
+}
+
+function updateProgressiveModulesUI(modules, moduleStatus = null) {
+    const mods = (modules && typeof modules === 'object') ? modules : {};
+    const mStatus = (moduleStatus && typeof moduleStatus === 'object') ? moduleStatus : null;
+    if (!Object.keys(mods).length && !mStatus) return;
 
     const feed = document.getElementById('progressiveDeliveryFeed');
     let hasAnyModule = false;
 
     // 1. Metadata Module (Stage 2)
-    if (modules.metadata && !renderedProgressiveModules.metadata) {
-        const m = modules.metadata;
+    const metaStatus = mStatus ? mStatus.metadata : null;
+    if (mods.metadata && !renderedProgressiveModules.metadata) {
+        const m = mods.metadata;
         const card = document.getElementById('progCardMetadata');
         const thumb = document.getElementById('progMetaThumb');
         const title = document.getElementById('progMetaTitle');
@@ -727,12 +809,12 @@ function updateProgressiveModulesUI(modules) {
             if (title && m.title) title.textContent = m.title;
             if (author && (m.author || m.channel)) author.textContent = m.author || m.channel;
             if (duration && m.duration) duration.textContent = m.duration;
+            _setProgCardStatusBadge(card, metaStatus || 'COMPLETED', '✓ Metadata Verified');
             card.style.display = 'block';
             card.classList.add('prog-card-pop');
             hasAnyModule = true;
-            renderedProgressiveModules.metadata = true;
+            renderedProgressiveModules.metadata = metaStatus !== 'FAILED' && metaStatus !== 'SKIPPED';
 
-            // Early DOM population in video analysis view
             const dashTitle = document.getElementById('dashTitle');
             const dashAuthor = document.getElementById('dashAuthor');
             const dashDuration = document.getElementById('dashDuration');
@@ -742,11 +824,20 @@ function updateProgressiveModulesUI(modules) {
             if (dashDuration && m.duration) dashDuration.textContent = m.duration;
             if (dashThumb && m.thumbnail_url) dashThumb.src = m.thumbnail_url;
         }
+    } else if (metaStatus === 'FAILED' || metaStatus === 'SKIPPED') {
+        const card = document.getElementById('progCardMetadata');
+        if (card) {
+            _setProgCardStatusBadge(card, metaStatus, '✓ Metadata Verified');
+            card.style.display = 'block';
+            hasAnyModule = true;
+        }
+        renderedProgressiveModules.metadata = false;
     }
 
     // 2. Transcript Module (Stage 3)
-    if (modules.transcript && !renderedProgressiveModules.transcript) {
-        const t = modules.transcript;
+    const trStatus = mStatus ? mStatus.transcript : null;
+    if (mods.transcript && !renderedProgressiveModules.transcript && trStatus !== 'FAILED' && trStatus !== 'SKIPPED') {
+        const t = mods.transcript;
         const card = document.getElementById('progCardTranscript');
         const count = document.getElementById('progTranscriptCount');
         const preview = document.getElementById('progTranscriptPreview');
@@ -754,7 +845,7 @@ function updateProgressiveModulesUI(modules) {
         if (card) {
             const segCount = Array.isArray(t) ? t.length : (t.segments ? t.segments.length : 0);
             if (count) count.textContent = `${segCount} segments retrieved`;
-            
+
             let previewText = '';
             if (Array.isArray(t) && t.length > 0) {
                 previewText = t.slice(0, 3).map(s => s.text || '').join(' ');
@@ -764,37 +855,59 @@ function updateProgressiveModulesUI(modules) {
             if (preview && previewText) {
                 preview.textContent = `"${previewText.slice(0, 180)}..."`;
             }
+            _setProgCardStatusBadge(card, trStatus || 'COMPLETED', '✓ Transcript Resolved');
             card.style.display = 'block';
             card.classList.add('prog-card-pop');
             hasAnyModule = true;
             renderedProgressiveModules.transcript = true;
         }
+    } else if (trStatus === 'FAILED' || trStatus === 'SKIPPED') {
+        const card = document.getElementById('progCardTranscript');
+        const preview = document.getElementById('progTranscriptPreview');
+        if (card) {
+            _setProgCardStatusBadge(card, trStatus, '✓ Transcript Resolved');
+            if (preview) preview.textContent = 'Transcript unavailable for this video.';
+            card.style.display = 'block';
+            hasAnyModule = true;
+        }
+        renderedProgressiveModules.transcript = false;
     }
 
-    // 3. Executive Summary Module (Stage 4)
-    if (modules.overview && !renderedProgressiveModules.summary) {
-        const o = modules.overview;
+    // 3. Executive Summary Module (Stage 4/5 - supports both modules.summary and modules.overview)
+    const sumStatus = mStatus ? mStatus.summary : null;
+    const sumMod = mods.summary || mods.overview;
+    const sumText = typeof sumMod === 'string' ? sumMod : (sumMod && sumMod.summary ? sumMod.summary : '');
+    if (sumMod && sumText && !renderedProgressiveModules.summary && sumStatus !== 'FAILED' && sumStatus !== 'SKIPPED') {
         const card = document.getElementById('progCardSummary');
         const preview = document.getElementById('progSummaryPreview');
 
-        if (card && o.summary) {
-            if (preview) preview.textContent = o.summary.slice(0, 240) + '...';
+        if (card) {
+            if (preview) preview.textContent = sumText.slice(0, 240) + (sumText.length > 240 ? '...' : '');
+            _setProgCardStatusBadge(card, sumStatus || 'COMPLETED', '✓ Executive Summary Ready');
             card.style.display = 'block';
             card.classList.add('prog-card-pop');
             hasAnyModule = true;
             renderedProgressiveModules.summary = true;
 
-            // Early DOM population in dashboard
             const dashSummary = document.getElementById('overviewSummaryText');
-            if (dashSummary && o.summary) {
-                dashSummary.textContent = o.summary;
-            }
+            if (dashSummary) dashSummary.textContent = sumText;
         }
+    } else if (sumStatus === 'FAILED' || sumStatus === 'SKIPPED') {
+        const card = document.getElementById('progCardSummary');
+        const preview = document.getElementById('progSummaryPreview');
+        if (card) {
+            _setProgCardStatusBadge(card, sumStatus, '✓ Executive Summary Ready');
+            if (preview) preview.textContent = 'Executive summary generation failed or skipped.';
+            card.style.display = 'block';
+            hasAnyModule = true;
+        }
+        renderedProgressiveModules.summary = false;
     }
 
-    // 4. Chapters Module (Stage 5)
-    if (modules.chapters && !renderedProgressiveModules.chapters) {
-        const chList = Array.isArray(modules.chapters) ? modules.chapters : (modules.chapters.chapters || []);
+    // 4. Chapters Module (Stage 5/6)
+    const chStatus = mStatus ? mStatus.chapters : null;
+    if (mods.chapters && !renderedProgressiveModules.chapters && chStatus !== 'FAILED' && chStatus !== 'SKIPPED') {
+        const chList = Array.isArray(mods.chapters) ? mods.chapters : (mods.chapters.chapters || []);
         const card = document.getElementById('progCardChapters');
         const count = document.getElementById('progChaptersCount');
         const preview = document.getElementById('progChaptersPreview');
@@ -808,14 +921,40 @@ function updateProgressiveModulesUI(modules) {
                     </span>
                 `).join('');
             }
+            _setProgCardStatusBadge(card, chStatus || 'COMPLETED', '✓ Timeline & Chapters Ready');
             card.style.display = 'block';
             card.classList.add('prog-card-pop');
             hasAnyModule = true;
             renderedProgressiveModules.chapters = true;
         }
+    } else if (chStatus === 'FAILED' || chStatus === 'SKIPPED') {
+        const card = document.getElementById('progCardChapters');
+        const preview = document.getElementById('progChaptersPreview');
+        if (card) {
+            _setProgCardStatusBadge(card, chStatus, '✓ Timeline & Chapters Ready');
+            if (preview) preview.innerHTML = '<span style="font-size:12px; color:var(--text-muted);">Chapters unavailable.</span>';
+            card.style.display = 'block';
+            hasAnyModule = true;
+        }
+        renderedProgressiveModules.chapters = false;
     }
 
-    if (feed && (hasAnyModule || Object.values(renderedProgressiveModules).some(Boolean))) {
+    // Update live 4-core-modules counter
+    const coreKeys = ['metadata', 'transcript', 'summary', 'chapters'];
+    let completedCount = 0;
+    coreKeys.forEach(k => {
+        if (mStatus && mStatus[k]) {
+            if (mStatus[k] === 'COMPLETED') completedCount++;
+        } else if (renderedProgressiveModules[k]) {
+            completedCount++;
+        }
+    });
+    const countEl = document.getElementById('modulesCompletedCount');
+    if (countEl) {
+        countEl.textContent = `${completedCount} of 4 core modules ready`;
+    }
+
+    if (feed && (hasAnyModule || completedCount > 0 || Object.values(renderedProgressiveModules).some(Boolean))) {
         feed.style.display = 'block';
     }
 }
@@ -937,8 +1076,8 @@ async function startAnalysis(url) {
                     updatePipelineStageUI(jobData.stage, jobData.stage_name, progressPct);
                 }
 
-                if (jobData.modules) {
-                    updateProgressiveModulesUI(jobData.modules);
+                if (jobData.modules || jobData.module_status) {
+                    updateProgressiveModulesUI(jobData.modules || {}, jobData.module_status || null);
                 }
 
                 const isCompleted = (jobData.status === 'completed' || jobData.status === 'partial') && jobData.result;
@@ -947,20 +1086,31 @@ async function startAnalysis(url) {
                     if (pollingInterval) clearInterval(pollingInterval);
                     pollingInterval = null;
                     stopElapsedTimer();
-                    updatePipelineStageUI(9, jobData.is_partial ? 'Partial Dossier Ready' : 'Dossier ready', 100);
+                    const isPartialRes = Boolean(jobData.is_partial || jobData.status === 'partial' || jobData.result._partial || jobData.result._is_partial);
+                    updatePipelineStageUI(9, isPartialRes ? 'Partial Dossier Ready' : 'Dossier ready', 100);
 
                     setTimeout(() => {
                         currentAnalysis = jobData.result;
-                        saveToHistory(jobData.result);
-                        renderDashboard(jobData.result);
+                        if (jobData.module_status && !currentAnalysis._module_status) {
+                            currentAnalysis._module_status = jobData.module_status;
+                        }
+                        if (jobData.failed_modules && !currentAnalysis._failed_modules) {
+                            currentAnalysis._failed_modules = jobData.failed_modules;
+                        }
+                        if (isPartialRes) {
+                            currentAnalysis._is_partial = true;
+                            currentAnalysis._partial = true;
+                        }
+                        saveToHistory(currentAnalysis);
+                        renderDashboard(currentAnalysis);
                         showScreen('dashboard');
                         updateUsageCounter();
                         loadUserState();
                         isAnalyzing = false;
                         setAnalyzeButtonLoading(false);
 
-                        if (jobData.is_partial || jobData.status === 'partial') {
-                            showToast('⚠️ Video analysis ready (auxiliary modules partially delivered)', 'info');
+                        if (isPartialRes) {
+                            showToast('⚠️ Video analysis ready (partial delivery — available modules preserved)', 'info');
                         }
                     }, 50);
 
@@ -970,7 +1120,23 @@ async function startAnalysis(url) {
                     stopElapsedTimer();
                     isAnalyzing = false;
                     setAnalyzeButtonLoading(false);
-                    showPipelineError(jobData.error || 'An error occurred during analysis.');
+                    if (jobData.result && (jobData.result._meta || jobData.result.video_overview || jobData.result._transcript_sample)) {
+                        currentAnalysis = jobData.result;
+                        currentAnalysis._is_partial = true;
+                        currentAnalysis._partial = true;
+                        if (jobData.module_status && !currentAnalysis._module_status) {
+                            currentAnalysis._module_status = jobData.module_status;
+                        }
+                        if (jobData.failed_modules && !currentAnalysis._failed_modules) {
+                            currentAnalysis._failed_modules = jobData.failed_modules;
+                        }
+                        saveToHistory(currentAnalysis);
+                        renderDashboard(currentAnalysis);
+                        showScreen('dashboard');
+                        showToast('⚠️ Partial results preserved despite downstream error.', 'warning');
+                    } else {
+                        showPipelineError(jobData.error || 'An error occurred during analysis.');
+                    }
                 }
             } catch (pollErr) {
                 console.warn('Poll retry:', pollErr);
@@ -998,11 +1164,38 @@ async function startAnalysis(url) {
 
 // ===== Master Render Dashboard =====
 function renderDashboard(data) {
-    // Show partial delivery notice if auxiliary stages were skipped
+    // Show dynamic partial delivery notice if any module failed/skipped
     const partialBanner = document.getElementById('partialDeliveryBanner');
+    const isPartial = Boolean(data._partial || data._is_partial || data.is_partial);
+    const modStatus = data._module_status || data.module_status || {};
+    const failedMods = data._failed_modules || data.failed_modules || {};
     if (partialBanner) {
-        partialBanner.style.display = (data._is_partial || data.is_partial) ? 'flex' : 'none';
+        if (isPartial) {
+            const succeededNames = Object.entries(modStatus)
+                .filter(([, st]) => st === 'COMPLETED')
+                .map(([k]) => k);
+            const failedNames = Object.entries(modStatus)
+                .filter(([, st]) => st === 'FAILED' || st === 'SKIPPED')
+                .map(([k, st]) => `${k} (${st.toLowerCase()})`);
+            Object.keys(failedMods).forEach(k => {
+                if (!modStatus[k]) failedNames.push(`${k} (failed)`);
+            });
+            const bannerText = document.getElementById('partialDeliveryBannerText');
+            if (bannerText) {
+                const okStr = succeededNames.length
+                    ? `Succeeded: ${succeededNames.join(', ')}.`
+                    : 'Available sections are shown below.';
+                const failStr = failedNames.length
+                    ? ` Failed/Skipped: ${failedNames.join(', ')}.`
+                    : ' Some auxiliary modules were unavailable.';
+                bannerText.innerHTML = `<strong>Partial Delivery:</strong> ${escapeHtml(okStr)}${escapeHtml(failStr)}`;
+            }
+            partialBanner.style.display = 'flex';
+        } else {
+            partialBanner.style.display = 'none';
+        }
     }
+
     const meta = data._meta || {};
     const overview = data.video_overview || {};
     const metrics = data.metrics || {};
@@ -1010,31 +1203,46 @@ function renderDashboard(data) {
     // 1. Video Hero Header
     const thumbImg = document.getElementById('dashThumbnail');
     if (thumbImg) {
-        thumbImg.src = meta.thumbnail_url || `https://img.youtube.com/vi/${meta.video_id}/hqdefault.jpg`;
+        thumbImg.src = meta.thumbnail_url || (meta.video_id ? `https://img.youtube.com/vi/${meta.video_id}/hqdefault.jpg` : '/static/logo.svg');
     }
     document.getElementById('dashTitle').textContent = meta.title || overview.title || 'YouTube Video';
-    document.getElementById('dashAuthor').textContent = meta.author || overview.channel || 'Content Creator';
+    document.getElementById('dashAuthor').textContent = meta.author || overview.channel || '—';
     document.getElementById('dashDuration').textContent = meta.duration || metrics.duration || 'N/A';
 
-    document.getElementById('dashCategory').textContent = overview.category || 'Technology';
-    const conf = overview.content_type_confidence ? ` (${overview.content_type_confidence}% conf)` : '';
-    document.getElementById('dashContentType').textContent = (overview.content_type || 'Podcast') + conf;
-    document.getElementById('dashTone').textContent = overview.overall_tone || 'Informative';
+    document.getElementById('dashCategory').textContent = overview.category || '—';
+    const conf = (typeof overview.content_type_confidence === 'number')
+        ? ` (${overview.content_type_confidence <= 1 ? Math.round(overview.content_type_confidence * 100) : Math.round(overview.content_type_confidence)}% conf)`
+        : '';
+    document.getElementById('dashContentType').textContent = (overview.content_type || '—') + conf;
+    document.getElementById('dashTone').textContent = overview.overall_tone || '—';
 
     const watchBtn = document.getElementById('dashWatchBtn');
     if (watchBtn) watchBtn.href = meta.video_url || '#';
 
-    // 2. Metrics Strip
+    // 2. Metrics Strip (honest empty states — never fabricate 88/100 or Positive)
     document.getElementById('metricDuration').textContent = meta.duration || metrics.duration || '--:--';
     document.getElementById('metricTopics').textContent = (data.topics || []).length || metrics.topics_count || '0';
     document.getElementById('metricChapters').textContent = (data.chapters || []).length || metrics.chapters_count || '0';
     document.getElementById('metricKeyPoints').textContent = (data.key_takeaways || []).length || metrics.key_points_count || '0';
-    document.getElementById('metricQuality').textContent = `${data.quality_scorecard?.overall_score || 88}/100`;
-    document.getElementById('metricSentiment').textContent = overview.sentiment_label || metrics.sentiment || 'Positive';
+
+    let qualityDisplay = 'N/A';
+    if (typeof data.quality_scorecard?.overall_score === 'number') {
+        qualityDisplay = `${Math.round(data.quality_scorecard.overall_score)}/100`;
+    } else if (typeof metrics.quality_score === 'number') {
+        const scaled = metrics.quality_score <= 10 ? Math.round(metrics.quality_score * 10) : Math.round(metrics.quality_score);
+        qualityDisplay = `${scaled}/100`;
+    }
+    document.getElementById('metricQuality').textContent = qualityDisplay;
+    document.getElementById('metricSentiment').textContent = overview.sentiment_label || metrics.sentiment || 'N/A';
 
     // 3. Render Mode 1: UNDERSTAND
     const sumEl = document.getElementById('overviewSummaryText');
-    if (sumEl) sumEl.innerHTML = formatRichMarkdown(overview.summary || 'Summary unavailable.');
+    if (sumEl) {
+        sumEl.innerHTML = overview.summary
+            ? formatRichMarkdown(overview.summary)
+            : '<p class="text-muted">Executive summary unavailable for this analysis.</p>';
+    }
+    renderSummaryEvidence(overview.evidence_links || [], data._verification?.summary_verification || null);
     renderQualityScorecard(data.quality_scorecard);
     renderEngagementCurve(data.engagement_curve || [], meta.duration_seconds || 1800);
     renderTakeaways(data.key_takeaways || []);
@@ -1046,7 +1254,7 @@ function renderDashboard(data) {
     copilotChatHistory = [];
     renderCopilotPrecomputed(data.copilot_briefing);
 
-    // 4. Render Mode 2: RESEARCH
+    // 4. Render Mode 2: RESEARCH (both primary Research pane and secondary drawer containers)
     renderClaims(data.claims || []);
     renderEntities(data.entities || {});
     renderRepetitions(data.repetitions || []);
@@ -1054,7 +1262,7 @@ function renderDashboard(data) {
     renderSpeakers(data.speakers || []);
     renderQuotes(data.quotes || []);
 
-    // 5. Render Mode 3: LEARN
+    // 5. Render Mode 3: LEARN (both primary Learn pane and secondary drawer containers)
     renderDefinitions(data.learning?.key_definitions || []);
     renderStudyNotes(data.learning?.study_notes || []);
     setupFlashcards(data.learning?.flashcards || []);
@@ -1078,50 +1286,171 @@ function renderDashboard(data) {
     }
 }
 
+function _buildVerificationPillHtml(item) {
+    if (!item || typeof item !== 'object') return '';
+    const status = (item.grounding_status || '').toUpperCase();
+    if (status === 'VERIFIED' || (item.verified === true && !item.flagged && !status)) {
+        return '<span class="verify-badge verify-verified">✓ VERIFIED</span>';
+    }
+    if (status === 'UNVERIFIED_NO_TRANSCRIPT') {
+        return '<span class="verify-badge verify-unverified">⚠ UNVERIFIED (No Transcript)</span>';
+    }
+    if (status === 'PARTIAL_EVIDENCE') {
+        return '<span class="verify-badge verify-partial">⚠ PARTIAL EVIDENCE</span>';
+    }
+    if (status === 'UNGROUNDED' || item.verified === false || item.flagged === true) {
+        return '<span class="verify-badge verify-ungrounded">⚠ UNGROUNDED</span>';
+    }
+    return '<span class="verify-badge verify-neutral">○ UNVERIFIED</span>';
+}
+
+function renderSummaryEvidence(evidenceLinks, summaryStats) {
+    const container = document.getElementById('summaryEvidenceContainer');
+    const badge = document.getElementById('summaryGroundingBadge');
+    const links = Array.isArray(evidenceLinks) ? evidenceLinks : [];
+    window._currentSummaryEvidence = links;
+
+    if (badge) {
+        if (summaryStats && typeof summaryStats.verified_count === 'number' && typeof summaryStats.total_sentences === 'number' && summaryStats.total_sentences > 0) {
+            badge.textContent = `${summaryStats.verified_count}/${summaryStats.total_sentences} Sentences Verified`;
+        } else if (links.length > 0) {
+            const verifiedCount = links.filter(l => l.verified === true || l.grounding_status === 'VERIFIED').length;
+            badge.textContent = `${verifiedCount}/${links.length} Sentences Verified`;
+        } else {
+            badge.textContent = 'High-Level Synthesis';
+        }
+    }
+
+    if (!container) return;
+    if (!links.length) {
+        container.style.display = 'none';
+        container.innerHTML = '';
+        return;
+    }
+
+    container.style.display = 'block';
+    container.innerHTML = `
+        <div class="summary-evidence-header">
+            <span>🔍 Executive Summary Sentence Verification (${links.length})</span>
+        </div>
+        <div class="summary-evidence-list">
+            ${links.map((ev, idx) => {
+                const sec = ev.seconds !== undefined ? ev.seconds : parseTimestampToSeconds(ev.timestamp);
+                const ts = ev.timestamp || (ev.seconds !== undefined ? formatSeconds(ev.seconds) : 'N/A');
+                const excerpt = ev.transcript_excerpt || ev.source_excerpt || '';
+                const stmt = ev.statement || ev.claim || ev.text || '';
+                return `
+                    <div class="summary-evidence-row ${ev.flagged ? 'flagged' : ''}">
+                        <div class="summary-evidence-top">
+                            ${_buildVerificationPillHtml(ev)}
+                            ${ts !== 'N/A'
+                                ? `<button class="timestamp-pill" onclick="jumpToSecond(${sec})"><span>▶</span> ${escapeHtml(ts)}</button>`
+                                : `<span class="text-muted font-sm">No timestamp</span>`}
+                            <button class="btn-hero btn-secondary-hero btn-sm" onclick="openSummaryEvidenceInspector(${idx})">🔍 Inspect</button>
+                        </div>
+                        <div class="summary-evidence-stmt">${escapeHtml(stmt)}</div>
+                        ${excerpt ? `<div class="summary-evidence-excerpt">Transcript: "${escapeHtml(excerpt)}"</div>` : '<div class="summary-evidence-excerpt text-muted">No matching transcript excerpt found.</div>'}
+                    </div>
+                `;
+            }).join('')}
+        </div>
+    `;
+}
+
+function openSummaryEvidenceInspector(idx) {
+    const item = (window._currentSummaryEvidence || [])[idx];
+    if (!item) return;
+    openEvidenceInspector({
+        statement: item.statement || item.claim || item.text || '',
+        transcript_excerpt: item.transcript_excerpt || item.source_excerpt || '',
+        timestamp: item.timestamp || 'N/A',
+        seconds: item.seconds,
+        confidence_score: item.confidence_score,
+        verified: item.verified,
+        flagged: item.flagged,
+        grounding_status: item.grounding_status,
+        speaker: item.speaker,
+        speaker_verified: item.speaker_verified,
+        tier: 'Executive Summary Sentence',
+        explanation: item.verification_note || ''
+    });
+}
+
 // ===== Mode 1: Quality Scorecard & Engagement Curve =====
 function renderQualityScorecard(scorecard) {
-    if (!scorecard) return;
     const badge = document.getElementById('scorecardOverallBadge');
-    if (badge) badge.textContent = `Overall: ${scorecard.overall_score || 88}/100`;
+    const container = document.getElementById('scorecardBars');
+    const strengthsEl = document.getElementById('scorecardStrengths');
+    const weakEl = document.getElementById('scorecardWeaknesses');
+
+    if (!scorecard || typeof scorecard.overall_score !== 'number') {
+        if (badge) badge.textContent = 'Overall: N/A';
+        if (container) container.innerHTML = '<p class="text-muted">Quality scorecard unavailable for this analysis.</p>';
+        if (strengthsEl) strengthsEl.innerHTML = '<li class="text-muted">Unavailable</li>';
+        if (weakEl) weakEl.innerHTML = '<li class="text-muted">Unavailable</li>';
+        return;
+    }
+
+    if (badge) badge.textContent = `Overall: ${Math.round(scorecard.overall_score)}/100`;
 
     const metrics = [
-        { label: "Information Density", score: scorecard.density_score || 90 },
-        { label: "Clarity & Articulation", score: scorecard.clarity_score || 92 },
-        { label: "Narrative Structure", score: scorecard.structure_score || 94 },
-        { label: "Audience Engagement", score: scorecard.engagement_score || 87 },
-        { label: "Conceptual Depth", score: scorecard.depth_score || 85 },
-        { label: "Pacing & Flow", score: scorecard.pacing_score || 80 }
+        { label: "Information Density", score: scorecard.density_score },
+        { label: "Clarity & Articulation", score: scorecard.clarity_score },
+        { label: "Narrative Structure", score: scorecard.structure_score },
+        { label: "Audience Engagement", score: scorecard.engagement_score },
+        { label: "Conceptual Depth", score: scorecard.depth_score },
+        { label: "Pacing & Flow", score: scorecard.pacing_score }
     ];
 
-    const container = document.getElementById('scorecardBars');
     if (container) {
-        container.innerHTML = metrics.map(m => `
-            <div class="scorecard-bar-row">
-                <div class="scorecard-bar-meta">
-                    <span>${m.label}</span>
-                    <strong>${m.score}/100</strong>
+        container.innerHTML = metrics.map(m => {
+            const hasScore = typeof m.score === 'number' && !isNaN(m.score);
+            const val = hasScore ? Math.max(0, Math.min(100, Math.round(m.score))) : 0;
+            return `
+                <div class="scorecard-bar-row">
+                    <div class="scorecard-bar-meta">
+                        <span>${m.label}</span>
+                        <strong>${hasScore ? `${val}/100` : 'N/A'}</strong>
+                    </div>
+                    <div class="scorecard-bar-track">
+                        <div class="scorecard-bar-fill" style="width: ${val}%;"></div>
+                    </div>
                 </div>
-                <div class="scorecard-bar-track">
-                    <div class="scorecard-bar-fill" style="width: ${m.score}%;"></div>
-                </div>
-            </div>
-        `).join('');
+            `;
+        }).join('');
     }
 
-    const strengthsEl = document.getElementById('scorecardStrengths');
-    if (strengthsEl && scorecard.strengths) {
-        strengthsEl.innerHTML = scorecard.strengths.map(s => `<li>${escapeHtml(s)}</li>`).join('');
+    if (strengthsEl) {
+        const sList = Array.isArray(scorecard.strengths) ? scorecard.strengths : [];
+        strengthsEl.innerHTML = sList.length
+            ? sList.map(s => `<li>${escapeHtml(s)}</li>`).join('')
+            : '<li class="text-muted">None listed</li>';
     }
 
-    const weakEl = document.getElementById('scorecardWeaknesses');
-    if (weakEl && scorecard.weaknesses) {
-        weakEl.innerHTML = scorecard.weaknesses.map(w => `<li>${escapeHtml(w)}</li>`).join('');
+    if (weakEl) {
+        const wList = Array.isArray(scorecard.weaknesses) ? scorecard.weaknesses : [];
+        weakEl.innerHTML = wList.length
+            ? wList.map(w => `<li>${escapeHtml(w)}</li>`).join('')
+            : '<li class="text-muted">None listed</li>';
     }
 }
 
 function renderEngagementCurve(points, totalSec) {
     const svg = document.getElementById('engagementSvg');
-    if (!svg || !points || !points.length) return;
+    const peakCard = document.getElementById('peakMomentCard');
+    const peakText = document.getElementById('peakMomentText');
+
+    if (!svg) return;
+    if (!points || !points.length) {
+        svg.innerHTML = '<text x="250" y="80" fill="#71717A" text-anchor="middle" font-size="13">Engagement curve unavailable.</text>';
+        svg.onclick = null;
+        if (peakText) peakText.textContent = 'Engagement curve unavailable.';
+        if (peakCard) {
+            peakCard.onclick = null;
+            peakCard.title = '';
+        }
+        return;
+    }
 
     const width = 500;
     const height = 140;
@@ -1132,10 +1461,9 @@ function renderEngagementCurve(points, totalSec) {
         if ((p.score || 0) > (peakPoint?.score || 0)) peakPoint = p;
     });
 
-    const peakCard = document.getElementById('peakMomentCard');
-    const peakText = document.getElementById('peakMomentText');
     if (peakText && peakPoint) {
-        peakText.innerHTML = `<span style="color:var(--text-primary); font-weight:700;">★ ${escapeHtml(peakPoint.time)}</span> — <strong>${escapeHtml(peakPoint.highlight || 'High engagement turning point')}</strong> (Score: ${peakPoint.score}/100)`;
+        const pScore = typeof peakPoint.score === 'number' ? ` (Score: ${peakPoint.score}/100)` : '';
+        peakText.innerHTML = `<span style="color:var(--text-primary); font-weight:700;">★ ${escapeHtml(peakPoint.time || '—')}</span> — <strong>${escapeHtml(peakPoint.highlight || 'Turning point')}</strong>${pScore}`;
         if (peakCard) {
             const peakSec = parseTimestampToSeconds(peakPoint.time);
             peakCard.onclick = () => jumpToSecond(peakSec);
@@ -1143,13 +1471,13 @@ function renderEngagementCurve(points, totalSec) {
         }
     }
 
-    // Map points to coordinates
     const maxScore = 100;
     const minScore = 40;
 
     const coords = points.map((p, idx) => {
         const x = padding + (idx / Math.max(1, points.length - 1)) * (width - 2 * padding);
-        const normScore = Math.max(0, Math.min(1, ((p.score || 50) - minScore) / (maxScore - minScore)));
+        const rawScore = Number.isFinite(Number(p.score)) ? Number(p.score) : minScore;
+        const normScore = Math.max(0, Math.min(1, (rawScore - minScore) / (maxScore - minScore)));
         const y = height - padding - normScore * (height - 2 * padding);
         return { x, y, point: p };
     });
@@ -1182,7 +1510,7 @@ function renderEngagementCurve(points, totalSec) {
         const r = isPeak ? 5.5 : 3.5;
         const sec = parseTimestampToSeconds(c.point.time);
         svgHtml += `
-            <g class="eng-point" style="cursor: pointer;" onclick="event.stopPropagation(); jumpToSecond(${sec})" title="${escapeHtml(c.point.time)}: ${escapeHtml(c.point.highlight || '')} (${c.point.score}/100) — Click to seek">
+            <g class="eng-point" style="cursor: pointer;" onclick="event.stopPropagation(); jumpToSecond(${sec})" title="${escapeHtml(c.point.time)}: ${escapeHtml(c.point.highlight || '')} (${c.point.score !== undefined ? c.point.score + '/100' : 'N/A'}) — Click to seek">
                 <circle cx="${c.x}" cy="${c.y}" r="${r + 5}" fill="transparent"/>
                 <circle cx="${c.x}" cy="${c.y}" r="${r}" fill="${color}" stroke="#0C0C0D" stroke-width="2"/>
                 <text x="${c.x}" y="${height - 4}" font-size="9" fill="#71717A" text-anchor="middle">${escapeHtml(c.point.time)}</text>
@@ -1192,7 +1520,6 @@ function renderEngagementCurve(points, totalSec) {
 
     svg.innerHTML = svgHtml;
 
-    // Interactive canvas click-to-seek anywhere along the timeline curve
     svg.onclick = (e) => {
         const rect = svg.getBoundingClientRect();
         const clickX = e.clientX - rect.left;
@@ -1207,35 +1534,64 @@ function renderTakeaways(takeaways) {
     const grid = document.getElementById('takeawaysGrid');
     if (!grid) return;
 
-    grid.innerHTML = takeaways.map(t => {
+    window._currentTakeaways = Array.isArray(takeaways) ? takeaways : [];
+    if (!window._currentTakeaways.length) {
+        grid.innerHTML = '<p class="text-muted">No key takeaways available for this analysis.</p>';
+        return;
+    }
+
+    grid.innerHTML = window._currentTakeaways.map((t, idx) => {
         const imp = (t.importance || 'HIGH').toUpperCase();
         const badgeClass = imp === 'CRITICAL' ? 'importance-critical' : imp === 'HIGH' ? 'importance-high' : 'importance-medium';
-        const seconds = t.seconds || parseTimestampToSeconds(t.timestamp);
+        const seconds = t.seconds !== undefined ? t.seconds : parseTimestampToSeconds(t.timestamp);
+        const verifyPill = _buildVerificationPillHtml(t);
         return `
             <div class="takeaway-card">
                 <div>
                     <div class="takeaway-top-bar">
-                        <span class="takeaway-id">${escapeHtml(t.id || '#')}</span>
-                        <span class="importance-pill ${badgeClass}">● ${imp}</span>
+                        <span class="takeaway-id">${escapeHtml(t.id || ('#' + (idx + 1)))}</span>
+                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                            ${verifyPill}
+                            <span class="importance-pill ${badgeClass}">● ${imp}</span>
+                        </div>
                     </div>
-                    <h4 class="takeaway-title">${formatInlineMarkdown(t.title)}</h4>
-                    <p class="takeaway-desc">${formatInlineMarkdown(t.description)}</p>
+                    <h4 class="takeaway-title">${formatInlineMarkdown(t.title || t.point || t.takeaway || '')}</h4>
+                    <p class="takeaway-desc">${formatInlineMarkdown(t.description || '')}</p>
                 </div>
                 <div class="takeaway-footer">
                     <button class="timestamp-pill" onclick="jumpToSecond(${seconds})">
                         <span>▶</span> ${escapeHtml(t.timestamp || '00:00')}
                     </button>
-                    <button class="btn-hero btn-secondary-hero btn-sm confidence-clickable-badge" onclick="openEvidenceInspector({ statement: '${escapeJsString(t.title || '')}', quote: '${escapeJsString(t.description || t.title || '')}', timestamp: '${escapeJsString(t.timestamp || '00:00')}', confidence: 96, type: 'Executive Takeaway', explanation: '${escapeJsString(t.description || '')}' }); event.stopPropagation();" title="Inspect Grounded Evidence">
+                    <button class="btn-hero btn-secondary-hero btn-sm confidence-clickable-badge" onclick="openTakeawayInspector(${idx}); event.stopPropagation();" title="Inspect Grounded Evidence">
                         🔍 Inspect
                     </button>
-                    <button class="btn-hero btn-secondary-hero btn-sm" onclick="askCopilot('Deeply analyze and provide supporting evidence for takeaway: ${escapeJsString(t.title)}')">
+                    <button class="btn-hero btn-secondary-hero btn-sm" onclick="askCopilot('Deeply analyze and provide supporting evidence for takeaway: ${escapeJsString(t.title || t.point || '')}')">
                         Ask Copilot ✦
                     </button>
-                    <span class="confidence-tag">${escapeHtml(t.confidence || 'Directly stated')}</span>
+                    <span class="confidence-tag">${escapeHtml(t.confidence || t.grounding_status || 'N/A')}</span>
                 </div>
             </div>
         `;
     }).join('');
+}
+
+function openTakeawayInspector(idx) {
+    const t = (window._currentTakeaways || [])[idx];
+    if (!t) return;
+    openEvidenceInspector({
+        statement: t.title || t.point || t.takeaway || '',
+        transcript_excerpt: t.transcript_excerpt || t.source_excerpt || '',
+        timestamp: t.timestamp || '00:00',
+        seconds: t.seconds,
+        confidence_score: t.confidence_score ?? null,
+        verified: t.verified,
+        flagged: t.flagged,
+        grounding_status: t.grounding_status,
+        speaker: t.speaker,
+        speaker_verified: t.speaker_verified,
+        tier: 'Executive Takeaway',
+        explanation: t.verification_note || t.description || ''
+    });
 }
 
 // ===== Mode 1: Multi-Track Layered Timeline =====
@@ -1338,6 +1694,11 @@ function renderChapters(chapters) {
 
     const badge = document.getElementById('chaptersCountBadge');
     if (badge) badge.textContent = `${chapters.length} Chapters`;
+
+    if (!chapters.length) {
+        list.innerHTML = '<p class="text-muted">No chapters available for this analysis.</p>';
+        return;
+    }
 
     list.innerHTML = chapters.map(ch => {
         const startSec = ch.start_seconds || parseTimestampToSeconds(ch.start_time);
@@ -1499,17 +1860,24 @@ function selectConceptNode(nodeId) {
     if (box && titleEl && countEl && stampsEl) {
         box.style.display = 'block';
         titleEl.textContent = node.label;
-        countEl.textContent = `Type: ${node.type || 'concept'} • Mentioned ${node.occurrences || 3} times`;
+        const occText = (node.occurrences !== undefined && node.occurrences !== null)
+            ? ` • Mentioned ${node.occurrences} times`
+            : '';
+        countEl.textContent = `Type: ${node.type || 'concept'}${occText}`;
 
-        const times = node.timestamps || [node.timestamp || '04:15', '12:30', '24:10'];
-        stampsEl.innerHTML = times.map(t => {
-            const sec = parseTimestampToSeconds(t);
-            return `
-                <button class="timestamp-pill" onclick="jumpToSecond(${sec})">
-                    <span>▶</span> ${escapeHtml(t)} ↗
-                </button>
-            `;
-        }).join('');
+        const times = Array.isArray(node.timestamps) && node.timestamps.length
+            ? node.timestamps
+            : (node.timestamp ? [node.timestamp] : []);
+        stampsEl.innerHTML = times.length
+            ? times.map(t => {
+                const sec = parseTimestampToSeconds(t);
+                return `
+                    <button class="timestamp-pill" onclick="jumpToSecond(${sec})">
+                        <span>▶</span> ${escapeHtml(t)} ↗
+                    </button>
+                `;
+            }).join('')
+            : '<span class="text-muted font-sm">No timestamps available</span>';
     }
 }
 
@@ -1583,10 +1951,15 @@ function renderTranscript(snippets) {
     const scrollArea = document.getElementById('transcriptScrollArea');
     if (!scrollArea) return;
 
+    if (!rawTranscriptSnippets.length) {
+        scrollArea.innerHTML = '<p class="text-muted" style="padding:16px;">Transcript unavailable for this video.</p>';
+        return;
+    }
+
     scrollArea.innerHTML = rawTranscriptSnippets.map((s, idx) => `
-        <div class="transcript-line-card" onclick="selectTranscriptLine(${idx})" id="tline-${idx}" data-text="${escapeHtml(s.text.toLowerCase())}">
-            <span class="line-time">${s.timestamp}</span>
-            <span class="line-text" id="tline-text-${idx}">${escapeHtml(s.text)}</span>
+        <div class="transcript-line-card" onclick="selectTranscriptLine(${idx})" id="tline-${idx}" data-text="${escapeHtml((s.text || '').toLowerCase())}">
+            <span class="line-time">${escapeHtml(s.timestamp || '00:00')}</span>
+            <span class="line-text" id="tline-text-${idx}">${escapeHtml(s.text || '')}</span>
         </div>
     `).join('');
 }
@@ -1646,13 +2019,7 @@ function selectTranscriptLine(idx) {
 }
 
 // ===== Mode 2: RESEARCH MODE =====
-function renderClaims(claims) {
-    const list = document.getElementById('claimsList');
-    if (!list) return;
-
-    const totalBadge = document.getElementById('claimsTotalBadge');
-    if (totalBadge) totalBadge.textContent = claims.length;
-
+function _renderClaimsMarkup(claims) {
     const iconMap = {
         'fact': '✓',
         'opinion': '💬',
@@ -1660,36 +2027,79 @@ function renderClaims(claims) {
         'statistic': '📊',
         'speculation': '❓'
     };
-
-    list.innerHTML = claims.map(c => {
+    return claims.map((c, idx) => {
         const typeKey = (c.type || 'Fact').toLowerCase();
         const icon = iconMap[typeKey] || '🔍';
-        const sec = c.seconds || parseTimestampToSeconds(c.timestamp);
+        const sec = c.seconds !== undefined ? c.seconds : parseTimestampToSeconds(c.timestamp);
+        const verifyPill = _buildVerificationPillHtml(c);
+        const excerpt = c.transcript_excerpt || c.source_excerpt || '';
         return `
-            <div class="claim-row" data-type="${typeKey}" onclick="selectClaim('${escapeJsString(c.claim)}', ${sec})">
+            <div class="claim-row" data-type="${typeKey}" onclick="selectClaim('${escapeJsString(c.claim || '')}', ${sec})">
                 <span class="claim-type-icon">${icon}</span>
                 <div class="claim-content">
-                    <div class="claim-text">${formatInlineMarkdown(c.claim)}</div>
-                    <div class="claim-context">${formatInlineMarkdown(c.context || '')}</div>
+                    <div class="claim-text">${formatInlineMarkdown(c.claim || '')}</div>
+                    ${c.context ? `<div class="claim-context">${formatInlineMarkdown(c.context)}</div>` : ''}
+                    ${excerpt ? `<div class="claim-context text-muted mt-4"><em>Transcript excerpt:</em> "${escapeHtml(excerpt)}"</div>` : ''}
                     ${c.verification_note ? `<div class="claim-context text-muted mt-4"><em>Verification:</em> ${formatInlineMarkdown(c.verification_note)}</div>` : ''}
                 </div>
                 <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px; flex-shrink:0;">
-                    <div style="display:flex; gap:6px; align-items:center;">
+                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
+                        ${verifyPill}
                         <button class="timestamp-pill" onclick="jumpToSecond(${sec}); event.stopPropagation();">
                             <span>▶</span> ${escapeHtml(c.timestamp || '00:00')}
                         </button>
-                        <button class="btn-hero btn-secondary-hero btn-sm confidence-clickable-badge" onclick="openEvidenceInspector({ statement: '${escapeJsString(c.claim || '')}', quote: '${escapeJsString(c.context || c.claim || '')}', timestamp: '${escapeJsString(c.timestamp || '00:00')}', confidence: ${c.confidence_score || 94}, type: '${escapeJsString(c.type || 'Fact')}', explanation: '${escapeJsString(c.verification_note || c.context || '')}' }); event.stopPropagation();" title="Inspect Grounded Evidence">
+                        <button class="btn-hero btn-secondary-hero btn-sm confidence-clickable-badge" onclick="openClaimInspector(${idx}); event.stopPropagation();" title="Inspect Grounded Evidence">
                             🔍 Inspect
                         </button>
-                        <button class="btn-hero btn-secondary-hero btn-sm" onclick="askCopilot('What is the context and evidence for claim: ${escapeJsString(c.claim)}?'); event.stopPropagation();">
+                        <button class="btn-hero btn-secondary-hero btn-sm" onclick="askCopilot('What is the context and evidence for claim: ${escapeJsString(c.claim || '')}?'); event.stopPropagation();">
                             Ask Copilot ✦
                         </button>
                     </div>
-                    <span class="confidence-tag">${escapeHtml(c.confidence || 'High')}</span>
+                    <span class="confidence-tag">${escapeHtml(c.confidence || c.grounding_status || 'Unverified')}</span>
                 </div>
             </div>
         `;
     }).join('');
+}
+
+function openClaimInspector(idx) {
+    const c = (window._currentClaims || [])[idx];
+    if (!c) return;
+    openEvidenceInspector({
+        statement: c.claim || '',
+        transcript_excerpt: c.transcript_excerpt || c.source_excerpt || '',
+        timestamp: c.timestamp || '00:00',
+        seconds: c.seconds,
+        confidence_score: c.confidence_score ?? null,
+        verified: c.verified,
+        flagged: c.flagged,
+        grounding_status: c.grounding_status,
+        speaker: c.speaker,
+        speaker_verified: c.speaker_verified,
+        tier: c.type || 'Fact',
+        explanation: c.verification_note || c.context || ''
+    });
+}
+
+function renderClaims(claims) {
+    const list = document.getElementById('claimsList');
+    const primaryList = document.getElementById('primaryResearchClaimsList');
+    const items = Array.isArray(claims) ? claims : [];
+    window._currentClaims = items;
+
+    const totalBadge = document.getElementById('claimsTotalBadge');
+    if (totalBadge) totalBadge.textContent = items.length;
+    const primaryTotalBadge = document.getElementById('primaryClaimsTotalBadge');
+    if (primaryTotalBadge) primaryTotalBadge.textContent = items.length;
+    const primaryClaimsBadge = document.getElementById('primaryResearchClaimsBadge');
+    if (primaryClaimsBadge) primaryClaimsBadge.textContent = `${items.length} Claims`;
+
+    const html = items.length
+        ? _renderClaimsMarkup(items)
+        : '<p class="text-muted">No claims extracted for this analysis.</p>';
+
+    if (list) list.innerHTML = html;
+    if (primaryList) primaryList.innerHTML = html;
 }
 
 function filterClaims(filterType) {
@@ -1697,7 +2107,7 @@ function filterClaims(filterType) {
         btn.classList.toggle('active', btn.textContent.toLowerCase().includes(filterType));
     });
 
-    document.querySelectorAll('#claimsList .claim-row').forEach(row => {
+    document.querySelectorAll('#claimsList .claim-row, #primaryResearchClaimsList .claim-row').forEach(row => {
         if (filterType === 'all') {
             row.style.display = 'flex';
         } else {
@@ -1714,35 +2124,43 @@ function renderEntities(entities) {
     const pList = document.getElementById('entitiesPeopleList');
     const cList = document.getElementById('entitiesCompaniesList');
     const tList = document.getElementById('entitiesToolsList');
+    const primaryGrid = document.getElementById('primaryResearchEntitiesGrid');
 
-    if (pList) {
-        const people = entities.people || [];
-        pList.innerHTML = people.length ? people.map(p => `
-            <div class="entity-item-card">
-                <div class="entity-name">${escapeHtml(p.name)}</div>
-                <div class="entity-context">${escapeHtml(p.role || p.context || '')}</div>
-            </div>
-        `).join('') : '<div class="text-muted font-sm">No specific individuals identified</div>';
-    }
+    const people = entities.people || [];
+    const companies = entities.companies || [];
+    const tools = entities.tools_software || [];
 
-    if (cList) {
-        const companies = entities.companies || [];
-        cList.innerHTML = companies.length ? companies.map(c => `
-            <div class="entity-item-card">
-                <div class="entity-name">${escapeHtml(c.name)}</div>
-                <div class="entity-context">${escapeHtml(c.industry || c.context || '')}</div>
-            </div>
-        `).join('') : '<div class="text-muted font-sm">No corporations mentioned</div>';
-    }
+    const peopleHtml = people.length ? people.map(p => `
+        <div class="entity-item-card">
+            <div class="entity-name">${escapeHtml(p.name)}</div>
+            <div class="entity-context">${escapeHtml(p.role || p.context || '')}</div>
+        </div>
+    `).join('') : '<div class="text-muted font-sm">No specific individuals identified</div>';
 
-    if (tList) {
-        const tools = entities.tools_software || [];
-        tList.innerHTML = tools.length ? tools.map(t => `
-            <div class="entity-item-card">
-                <div class="entity-name">${escapeHtml(t.name)}</div>
-                <div class="entity-context">${escapeHtml(t.category || t.context || '')}</div>
-            </div>
-        `).join('') : '<div class="text-muted font-sm">No specific software or books detected</div>';
+    const companiesHtml = companies.length ? companies.map(c => `
+        <div class="entity-item-card">
+            <div class="entity-name">${escapeHtml(c.name)}</div>
+            <div class="entity-context">${escapeHtml(c.industry || c.context || '')}</div>
+        </div>
+    `).join('') : '<div class="text-muted font-sm">No corporations mentioned</div>';
+
+    const toolsHtml = tools.length ? tools.map(t => `
+        <div class="entity-item-card">
+            <div class="entity-name">${escapeHtml(t.name)}</div>
+            <div class="entity-context">${escapeHtml(t.category || t.context || '')}</div>
+        </div>
+    `).join('') : '<div class="text-muted font-sm">No specific software or books detected</div>';
+
+    if (pList) pList.innerHTML = peopleHtml;
+    if (cList) cList.innerHTML = companiesHtml;
+    if (tList) tList.innerHTML = toolsHtml;
+
+    if (primaryGrid) {
+        primaryGrid.innerHTML = `
+            <div class="entity-col"><h4>👤 People Mentioned</h4><div class="entity-items-list">${peopleHtml}</div></div>
+            <div class="entity-col"><h4>🏢 Companies &amp; Organizations</h4><div class="entity-items-list">${companiesHtml}</div></div>
+            <div class="entity-col"><h4>🛠️ Tools, Software &amp; Books</h4><div class="entity-items-list">${toolsHtml}</div></div>
+        `;
     }
 }
 
@@ -1759,13 +2177,13 @@ function renderRepetitions(repetitions) {
         <div class="repetition-card">
             <div class="repetition-header">
                 <strong>"${escapeHtml(r.idea)}"</strong>
-                <span class="pill-tag">Mentioned ${r.occurrences_count || r.timestamps?.length || 2} times</span>
+                <span class="pill-tag">Mentioned ${r.occurrences_count || r.timestamps?.length || 1} times</span>
             </div>
             <p class="text-muted font-sm">${escapeHtml(r.context || '')}</p>
             <div class="mt-8 flex-row-gap">
                 ${(r.timestamps || []).map(t => {
                     const sec = parseTimestampToSeconds(t);
-                    return `<button class="timestamp-pill" onclick="jumpToSecond(${sec})"><span>▶</span> ${t}</button>`;
+                    return `<button class="timestamp-pill" onclick="jumpToSecond(${sec})"><span>▶</span> ${escapeHtml(t)}</button>`;
                 }).join(' ')}
             </div>
         </div>
@@ -1774,133 +2192,164 @@ function renderRepetitions(repetitions) {
 
 function renderContradictions(contradictions) {
     const list = document.getElementById('contradictionsList');
-    if (!list) return;
+    const primaryList = document.getElementById('primaryResearchContradictionsList');
+    const items = Array.isArray(contradictions) ? contradictions : [];
 
-    if (!contradictions.length) {
-        list.innerHTML = '<p class="text-muted">No noticeable logical contradictions or conflicting assertions detected.</p>';
-        return;
-    }
+    const html = !items.length
+        ? '<p class="text-muted">No noticeable logical contradictions or conflicting assertions detected.</p>'
+        : items.map(c => {
+            const secA = c.statement_a?.seconds !== undefined ? c.statement_a.seconds : parseTimestampToSeconds(c.statement_a?.timestamp);
+            const secB = c.statement_b?.seconds !== undefined ? c.statement_b.seconds : parseTimestampToSeconds(c.statement_b?.timestamp);
+            const topVerify = _buildVerificationPillHtml(c);
+            const verifyA = c.statement_a ? _buildVerificationPillHtml(c.statement_a) : '';
+            const verifyB = c.statement_b ? _buildVerificationPillHtml(c.statement_b) : '';
+            const excerptA = c.statement_a?.transcript_excerpt || c.statement_a?.source_excerpt || '';
+            const excerptB = c.statement_b?.transcript_excerpt || c.statement_b?.source_excerpt || '';
+            return `
+                <div class="contradiction-card ${c.flagged ? 'contradiction-flagged' : ''}">
+                    <div class="contradiction-header">
+                        <strong>Topic: ${escapeHtml(c.topic || 'Divergent Argument')}</strong>
+                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            ${topVerify}
+                            <span class="pill-tag">${escapeHtml(c.tension_type || 'Nuance Contrast')}</span>
+                        </div>
+                    </div>
+                    <div class="contradiction-statements-grid">
+                        <div class="statement-box">
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                                <span class="moment-badge">${escapeHtml(c.statement_a?.timestamp || 'Point A')}</span>
+                                ${verifyA}
+                            </div>
+                            <p class="mt-8">"${escapeHtml(c.statement_a?.text || '')}"</p>
+                            ${excerptA ? `<p class="text-muted font-sm mt-4"><em>Transcript:</em> "${escapeHtml(excerptA)}"</p>` : ''}
+                            <button class="timestamp-pill mt-8" onclick="jumpToSecond(${secA})">▶ Jump</button>
+                        </div>
+                        <div class="statement-box">
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                                <span class="moment-badge">${escapeHtml(c.statement_b?.timestamp || 'Point B')}</span>
+                                ${verifyB}
+                            </div>
+                            <p class="mt-8">"${escapeHtml(c.statement_b?.text || '')}"</p>
+                            ${excerptB ? `<p class="text-muted font-sm mt-4"><em>Transcript:</em> "${escapeHtml(excerptB)}"</p>` : ''}
+                            <button class="timestamp-pill mt-8" onclick="jumpToSecond(${secB})">▶ Jump</button>
+                        </div>
+                    </div>
+                    ${c.nuance ? `<p class="text-muted font-sm mt-8"><em>Nuance explanation:</em> ${escapeHtml(c.nuance)}</p>` : ''}
+                </div>
+            `;
+        }).join('');
 
-    list.innerHTML = contradictions.map(c => {
-        const secA = c.statement_a?.seconds || parseTimestampToSeconds(c.statement_a?.timestamp);
-        const secB = c.statement_b?.seconds || parseTimestampToSeconds(c.statement_b?.timestamp);
-        return `
-            <div class="contradiction-card">
-                <div class="contradiction-header">
-                    <strong>Topic: ${escapeHtml(c.topic || 'Divergent Argument')}</strong>
-                    <span class="pill-tag">Nuance Contrast</span>
-                </div>
-                <div class="contradiction-statements-grid">
-                    <div class="statement-box">
-                        <span class="moment-badge">${escapeHtml(c.statement_a?.timestamp || 'Point A')}</span>
-                        <p class="mt-8">"${escapeHtml(c.statement_a?.text || '')}"</p>
-                        <button class="timestamp-pill mt-8" onclick="jumpToSecond(${secA})">▶ Jump</button>
-                    </div>
-                    <div class="statement-box">
-                        <span class="moment-badge">${escapeHtml(c.statement_b?.timestamp || 'Point B')}</span>
-                        <p class="mt-8">"${escapeHtml(c.statement_b?.text || '')}"</p>
-                        <button class="timestamp-pill mt-8" onclick="jumpToSecond(${secB})">▶ Jump</button>
-                    </div>
-                </div>
-                <p class="text-muted font-sm mt-8"><em>Nuance explanation:</em> ${escapeHtml(c.nuance || '')}</p>
-            </div>
-        `;
-    }).join('');
+    if (list) list.innerHTML = html;
+    if (primaryList) primaryList.innerHTML = html;
 }
 
 function renderSpeakers(speakers) {
     const grid = document.getElementById('speakersGrid');
     if (!grid) return;
 
-    grid.innerHTML = speakers.map(sp => `
-        <div class="speaker-card">
-            <h3 class="speaker-name">🎙️ ${escapeHtml(sp.speaker)}</h3>
-            <div class="speaker-role">${escapeHtml(sp.role || 'Contributor')}</div>
-            <div class="speaker-stats">
-                <div><strong>${sp.percentage || 50}%</strong> Speaking Share</div>
-                <div><strong>~${sp.words_estimate || '3,000'}</strong> Words</div>
-                <div><strong>${sp.questions_count || 0}</strong> Questions</div>
-            </div>
-        </div>
-    `).join('');
-}
-function renderQuotes(quotes) {
-    const list = document.getElementById('quotesList');
-    if (!list) return;
-
-    if (!quotes || quotes.length === 0) {
-        list.innerHTML = '<p class="text-muted" style="padding:16px;">No verbatim quotes highlighted for this video.</p>';
+    if (!speakers || !speakers.length) {
+        grid.innerHTML = '<p class="text-muted">No speaker breakdown available.</p>';
         return;
     }
 
-    list.innerHTML = quotes.map(q => {
-        const sec = q.seconds || parseTimestampToSeconds(q.timestamp);
+    grid.innerHTML = speakers.map(sp => {
+        const pct = (sp.percentage !== undefined && sp.percentage !== null) ? `${sp.percentage}%` : 'N/A';
+        const words = sp.words_estimate ? `~${sp.words_estimate}` : 'N/A';
+        const qCount = (sp.questions_count !== undefined && sp.questions_count !== null) ? sp.questions_count : 'N/A';
         return `
-            <div class="quote-card">
-                <div class="quote-body">"${formatInlineMarkdown(q.quote)}"</div>
-                <div class="quote-meta">
-                    <span class="quote-speaker">— ${escapeHtml(q.speaker || 'Speaker')}</span>
-                    ${q.context ? `<span class="quote-context">(${escapeHtml(q.context)})</span>` : ''}
-                </div>
-                <div class="takeaway-footer mt-12">
-                    <button class="timestamp-pill" onclick="jumpToSecond(${sec})">
-                        <span>▶</span> ${escapeHtml(q.timestamp || '00:00')}
-                    </button>
-                    <button class="btn-hero btn-secondary-hero btn-sm" onclick="askCopilot('Analyze the context and significance of this quote by ${escapeJsString(q.speaker || 'the speaker')}: &quot;${escapeJsString(q.quote)}&quot;')">
-                        Ask Copilot ✦
-                    </button>
+            <div class="speaker-card">
+                <h3 class="speaker-name">🎙️ ${escapeHtml(sp.speaker || 'Speaker')}</h3>
+                <div class="speaker-role">${escapeHtml(sp.role || 'Contributor')}</div>
+                <div class="speaker-stats">
+                    <div><strong>${pct}</strong> Speaking Share</div>
+                    <div><strong>${words}</strong> Words</div>
+                    <div><strong>${qCount}</strong> Questions</div>
                 </div>
             </div>
         `;
     }).join('');
+}
+
+function renderQuotes(quotes) {
+    const list = document.getElementById('quotesList');
+    const primaryList = document.getElementById('primaryResearchQuotesList');
+    const items = Array.isArray(quotes) ? quotes : [];
+
+    const html = !items.length
+        ? '<p class="text-muted" style="padding:16px;">No verbatim quotes highlighted for this video.</p>'
+        : items.map(q => {
+            const sec = q.seconds !== undefined ? q.seconds : parseTimestampToSeconds(q.timestamp);
+            return `
+                <div class="quote-card">
+                    <div class="quote-body">"${formatInlineMarkdown(q.quote || '')}"</div>
+                    <div class="quote-meta">
+                        <span class="quote-speaker">— ${escapeHtml(q.speaker || 'Speaker')}</span>
+                        ${q.context ? `<span class="quote-context">(${escapeHtml(q.context)})</span>` : ''}
+                    </div>
+                    <div class="takeaway-footer mt-12">
+                        <button class="timestamp-pill" onclick="jumpToSecond(${sec})">
+                            <span>▶</span> ${escapeHtml(q.timestamp || '00:00')}
+                        </button>
+                        <button class="btn-hero btn-secondary-hero btn-sm" onclick="askCopilot('Analyze the context and significance of this quote by ${escapeJsString(q.speaker || 'the speaker')}: &quot;${escapeJsString(q.quote || '')}&quot;')">
+                            Ask Copilot ✦
+                        </button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+    if (list) list.innerHTML = html;
+    if (primaryList) primaryList.innerHTML = html;
 }
 
 
 // ===== Mode 3: LEARN MODE =====
 function renderDefinitions(definitions) {
     const grid = document.getElementById('definitionsGrid');
-    if (!grid) return;
+    const primaryGrid = document.getElementById('primaryLearnDefinitionsGrid');
+    const items = Array.isArray(definitions) ? definitions : [];
 
-    if (!definitions.length) {
-        grid.innerHTML = '<p class="text-muted">No explicit conceptual definitions extracted.</p>';
-        return;
-    }
+    const html = !items.length
+        ? '<p class="text-muted">No explicit conceptual definitions extracted.</p>'
+        : items.map(d => {
+            const sec = d.seconds !== undefined ? d.seconds : parseTimestampToSeconds(d.timestamp);
+            return `
+                <div class="definition-card">
+                    <div>
+                        <div class="definition-term">${formatCleanText(d.term)}</div>
+                        <div class="definition-body">${formatInlineMarkdown(d.definition)}</div>
+                    </div>
+                    <div class="takeaway-footer mt-12">
+                        <button class="timestamp-pill" onclick="jumpToSecond(${sec})">
+                            <span>▶</span> ${escapeHtml(d.timestamp || '00:00')}
+                        </button>
+                    </div>
+                </div>
+            `;
+        }).join('');
 
-    grid.innerHTML = definitions.map(d => {
-        const sec = d.seconds || parseTimestampToSeconds(d.timestamp);
-        return `
-            <div class="definition-card">
-                <div>
-                    <div class="definition-term">${formatCleanText(d.term)}</div>
-                    <div class="definition-body">${formatInlineMarkdown(d.definition)}</div>
-                </div>
-                <div class="takeaway-footer mt-12">
-                    <button class="timestamp-pill" onclick="jumpToSecond(${sec})">
-                        <span>▶</span> ${escapeHtml(d.timestamp || '00:00')}
-                    </button>
-                </div>
-            </div>
-        `;
-    }).join('');
+    if (grid) grid.innerHTML = html;
+    if (primaryGrid) primaryGrid.innerHTML = html;
 }
 
 function renderStudyNotes(notes) {
     const container = document.getElementById('studyNotesContainer');
-    if (!container) return;
+    const primaryContainer = document.getElementById('primaryLearnStudyNotesContainer');
+    const items = Array.isArray(notes) ? notes : [];
 
-    if (!notes.length) {
-        container.innerHTML = '<p class="text-muted">Study notes unavailable.</p>';
-        return;
-    }
+    const html = !items.length
+        ? '<p class="text-muted">Study notes unavailable.</p>'
+        : items.map(n => `
+            <div class="study-note-card">
+                <div class="study-note-heading">📌 ${formatCleanText(n.heading || n.section_title || 'Key Module')}</div>
+                <ul class="bullet-list-sm">
+                    ${(n.bullets || n.detailed_bullets || []).map(b => `<li>${formatInlineMarkdown(b)}</li>`).join('')}
+                </ul>
+            </div>
+        `).join('');
 
-    container.innerHTML = notes.map(n => `
-        <div class="study-note-card">
-            <div class="study-note-heading">📌 ${formatCleanText(n.heading || n.section_title || 'Key Module')}</div>
-            <ul class="bullet-list-sm">
-                ${(n.bullets || n.detailed_bullets || []).map(b => `<li>${formatInlineMarkdown(b)}</li>`).join('')}
-            </ul>
-        </div>
-    `).join('');
+    if (container) container.innerHTML = html;
+    if (primaryContainer) primaryContainer.innerHTML = html;
 }
 
 function setupFlashcards(flashcards) {
@@ -1913,9 +2362,20 @@ function renderCurrentFlashcard() {
     const deck = window.currentFlashcardsDeck || [];
     const cardEl = document.getElementById('activeFlashcard');
     const counter = document.getElementById('flashcardCounterBadge');
-    if (!cardEl || !deck.length) return;
+    if (!cardEl) return;
 
     if (cardEl.classList.contains('flipped')) cardEl.classList.remove('flipped');
+
+    if (!deck.length) {
+        const tag = document.getElementById('flashcardConceptTag');
+        const front = document.getElementById('flashcardFrontText');
+        const back = document.getElementById('flashcardBackText');
+        if (tag) tag.textContent = 'Flashcards';
+        if (front) front.textContent = 'No flashcards generated for this video.';
+        if (back) back.textContent = 'Flashcards unavailable.';
+        if (counter) counter.textContent = '0 of 0';
+        return;
+    }
 
     const card = deck[currentFlashcardIdx];
     document.getElementById('flashcardConceptTag').textContent = formatCleanText(card.concept || `Card ${currentFlashcardIdx + 1}`);
@@ -2038,7 +2498,7 @@ function renderViralClips(clips) {
             <div class="viral-clip-card">
                 <div>
                     <div style="display:flex; justify-content:space-between; align-items:center;">
-                        <span class="viral-score-tag">⚡ ${c.viral_score || 90}/100 VIRAL SCORE</span>
+                        <span class="viral-score-tag">${c.viral_score !== undefined && c.viral_score !== null ? `⚡ ${c.viral_score}/100 VIRAL SCORE` : 'Clip Highlight'}</span>
                         <button class="timestamp-pill" onclick="jumpToSecond(${startSec})">
                             <span>▶</span> ${escapeHtml(c.start_time || '')} - ${escapeHtml(c.end_time || '')}
                         </button>
@@ -2080,7 +2540,7 @@ function renderSocialPosts(social, rawChapters) {
 
     const chaptersBox = document.getElementById('rawChaptersBox');
     if (chaptersBox) {
-        chaptersBox.textContent = rawChapters || '00:00 Introduction';
+        chaptersBox.textContent = rawChapters || 'No chapters available.';
     }
 }
 
@@ -2101,7 +2561,7 @@ function copyYouTubeChapters(btn) {
     if (c) copyWithFeedback(c.textContent, btn, 'YouTube chapters copied!');
 }
 function copyStudyNotes(btn) {
-    const container = document.getElementById('studyNotesContainer');
+    const container = document.getElementById('primaryLearnStudyNotesContainer') || document.getElementById('studyNotesContainer');
     if (container) copyWithFeedback(container.innerText, btn, 'Study notes copied!');
 }
 
@@ -2115,7 +2575,7 @@ function populateCompareDropdown() {
     if (!select) return;
 
     try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(getHistoryStorageKey());
         const list = raw ? JSON.parse(raw) : [];
         const curId = currentAnalysis?._meta?.video_id;
 
@@ -2141,9 +2601,16 @@ async function runVideoComparison() {
         return;
     }
 
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(getHistoryStorageKey());
     const list = raw ? JSON.parse(raw) : [];
-    const videoB = list.find(v => v._meta?.video_id === videoIdB);
+    let videoB = list.find(v => v._meta?.video_id === videoIdB);
+
+    if (!videoB) {
+        try {
+            const r = await fetch(`/api/analysis/${encodeURIComponent(videoIdB)}`);
+            if (r.ok) videoB = await r.json();
+        } catch (e) {}
+    }
 
     if (!videoB) {
         showToast('❌ Could not find selected video in history.', 'error');
@@ -2432,9 +2899,13 @@ async function handleCopilotSubmit(e) {
         });
 
         const data = await res.json();
+        if (!res.ok || data.error) {
+            updateCopilotMessage(loaderId, `<p class="chat-p text-danger">${escapeHtml(data.error || 'Copilot request failed.')}</p>`);
+            return;
+        }
         if (data.answer) {
             copilotChatHistory.push({ role: 'model', content: data.answer });
-            updateCopilotMessage(loaderId, formatCopilotAnswer(data.answer));
+            updateCopilotMessage(loaderId, formatCopilotAnswer(data.answer, data.citations || [], data.grounding_summary || null));
         } else {
             updateCopilotMessage(loaderId, '<p class="chat-p">I could not find a specific answer to that in the video.</p>');
         }
@@ -2466,7 +2937,7 @@ function updateCopilotMessage(msgId, formattedHtml) {
     }
 }
 
-function formatCopilotAnswer(rawText) {
+function formatCopilotAnswer(rawText, citations = [], groundingSummary = null) {
     if (!rawText) return '';
     let text = rawText.trim();
 
@@ -2532,14 +3003,86 @@ function formatCopilotAnswer(rawText) {
     // 4. Convert inline code `code`
     html = html.replace(/`([^`]+)`/g, '<code class="chat-code">$1</code>');
 
-    // 5. Convert [MM:SS] or [HH:MM:SS] timestamps to clickable pills
+    // Build citation lookup by normalized timestamp
+    const _normalizeTsKey = (ts) => {
+        const parts = String(ts || '').trim().split(':');
+        if (parts.length === 2 || parts.length === 3) {
+            return parts.map(p => p.padStart(2, '0')).join(':');
+        }
+        return String(ts || '').trim();
+    };
+    const citationByTs = {};
+    if (Array.isArray(citations)) {
+        citations.forEach(c => {
+            if (c && c.timestamp) {
+                const rawKey = c.timestamp;
+                const normKey = _normalizeTsKey(rawKey);
+                if (!citationByTs[rawKey]) citationByTs[rawKey] = c;
+                if (normKey && !citationByTs[normKey]) citationByTs[normKey] = c;
+            }
+        });
+    }
+
+    // 5. Convert [MM:SS] or [HH:MM:SS] timestamps to verified or flagged pills
     html = html.replace(/\[(\d{1,2}:\d{2}(?::\d{2})?)\]/g, (match, timeStr) => {
         const sec = parseTimestampToSeconds(timeStr);
-        return `<button class="timestamp-pill" onclick="jumpToSecond(${sec})" title="Jump to ${timeStr} in video">▶ ${timeStr} ↗</button>`;
+        const cit = citationByTs[timeStr] || citationByTs[_normalizeTsKey(timeStr)];
+        if (cit && (cit.valid === false || cit.flagged === true || cit.grounding_status === 'INVALID_TIMESTAMP' || cit.grounding_status === 'MISMATCHED_EVIDENCE' || cit.grounding_status === 'UNVERIFIED_NO_TRANSCRIPT')) {
+            const statusLabel = cit.grounding_status || 'UNVERIFIED';
+            const note = cit.error || cit.transcript_excerpt || 'Citation could not be verified against transcript';
+            return `<button class="timestamp-pill citation-flagged" onclick="jumpToSecond(${sec})" title="${escapeHtml(statusLabel + ': ' + note)}">⚠ ${escapeHtml(timeStr)} (${escapeHtml(statusLabel)})</button>`;
+        }
+        const excerptTip = cit && cit.transcript_excerpt ? `Transcript: "${cit.transcript_excerpt}"` : `Jump to ${timeStr} in video`;
+        return `<button class="timestamp-pill citation-verified" onclick="jumpToSecond(${sec})" title="${escapeHtml(excerptTip)}">▶ ${escapeHtml(timeStr)} ↗</button>`;
     });
 
     // 6. Clean up any remaining stray asterisks
     html = html.replace(/\*\*/g, '');
+
+    // 7. Render Copilot Grounding Summary & Flagged Citation Notes if provided
+    if (groundingSummary || (Array.isArray(citations) && citations.length > 0)) {
+        const gs = groundingSummary || {};
+        const gsStatus = (gs.grounding_status || '').toUpperCase();
+        const isFlaggedSummary = gsStatus && gsStatus !== 'VERIFIED';
+        const validCount = gs.valid_citations ?? citations.filter(c => c.valid !== false).length;
+        const totalCount = gs.total_citations ?? citations.length;
+        const mismatchedCount = gs.mismatched_citations || 0;
+        const invalidCount = gs.invalid_citations || 0;
+        const ungroundedCount = gs.ungrounded_sentences_count || 0;
+        const confText = (typeof gs.grounding_confidence === 'number')
+            ? `${Math.round(gs.grounding_confidence * 100)}% grounded`
+            : '';
+
+        const flaggedCits = (citations || []).filter(c => c.valid === false || c.flagged === true || c.grounding_status === 'INVALID_TIMESTAMP' || c.grounding_status === 'MISMATCHED_EVIDENCE');
+        const validCits = (citations || []).filter(c => c.valid === true && !c.flagged && c.transcript_excerpt);
+
+        html += `<div class="copilot-grounding-summary ${isFlaggedSummary ? 'grounding-warning' : 'grounding-ok'}">`;
+        html += `<div class="grounding-summary-header">`;
+        html += `<span class="verify-badge ${isFlaggedSummary ? 'verify-ungrounded' : 'verify-verified'}">${isFlaggedSummary ? '⚠' : '✓'} ${escapeHtml(gsStatus || 'GROUNDED')}</span>`;
+        html += `<span>${validCount}/${totalCount} citations verified${confText ? ' • ' + confText : ''}</span>`;
+        if (mismatchedCount > 0 || invalidCount > 0 || ungroundedCount > 0) {
+            html += `<span class="grounding-warnings-meta">(${invalidCount} invalid, ${mismatchedCount} mismatched, ${ungroundedCount} uncited statements)</span>`;
+        }
+        html += `</div>`;
+
+        if (flaggedCits.length > 0) {
+            html += `<div class="grounding-flagged-notes">`;
+            flaggedCits.forEach(fc => {
+                html += `<div class="grounding-flagged-item">⚠ <strong>[${escapeHtml(fc.timestamp || '?')}] ${escapeHtml(fc.grounding_status || 'FLAGGED')}:</strong> ${escapeHtml(fc.error || 'Transcript excerpt at timestamp does not support cited statement.')}</div>`;
+            });
+            html += `</div>`;
+        }
+
+        if (validCits.length > 0) {
+            html += `<div class="grounding-valid-excerpts">`;
+            validCits.slice(0, 4).forEach(vc => {
+                const sec = vc.seconds !== undefined ? vc.seconds : parseTimestampToSeconds(vc.timestamp);
+                html += `<button class="grounding-excerpt-chip" onclick="jumpToSecond(${sec})" title="${escapeHtml(vc.transcript_excerpt)}">▶ ${escapeHtml(vc.timestamp)}: "${escapeHtml(vc.transcript_excerpt.slice(0, 80))}${vc.transcript_excerpt.length > 80 ? '...' : ''}"</button>`;
+            });
+            html += `</div>`;
+        }
+        html += `</div>`;
+    }
 
     return html;
 }
@@ -2611,7 +3154,8 @@ function initHistory() {
 
 function saveToHistory(analysis) {
     try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const key = getHistoryStorageKey();
+        const raw = localStorage.getItem(key);
         let list = raw ? JSON.parse(raw) : [];
 
         const vid = analysis._meta?.video_id;
@@ -2642,7 +3186,7 @@ function saveToHistory(analysis) {
         list.unshift(compactItem);
         if (list.length > 20) list = list.slice(0, 20);
 
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+        localStorage.setItem(key, JSON.stringify(list));
         renderHistoryDrawers();
     } catch (e) {
         console.warn('LocalStorage save failed:', e);
@@ -2651,12 +3195,15 @@ function saveToHistory(analysis) {
 
 async function renderHistoryDrawers() {
     let list = [];
+    let serverReached = false;
     try {
         const res = await fetch('/api/history?action=process&limit=20');
         if (res.ok) {
+            serverReached = true;
             const data = await res.json();
             if (data.items && data.items.length) {
                 list = data.items.map(item => ({
+                    _history_id: item.id || '',
                     _meta: {
                         video_id: item.content_id,
                         title: item.content_title || item.query,
@@ -2667,15 +3214,18 @@ async function renderHistoryDrawers() {
                 }));
                 const badge = document.getElementById('historyBadge');
                 if (badge) badge.textContent = data.total || list.length;
+            } else {
+                const badge = document.getElementById('historyBadge');
+                if (badge) badge.textContent = '0';
             }
         }
     } catch (e) {
         console.warn('API history fetch fallback to localStorage:', e);
     }
 
-    if (!list.length) {
+    if (!serverReached && !list.length) {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
+            const raw = localStorage.getItem(getHistoryStorageKey());
             if (raw) list = JSON.parse(raw);
         } catch (e) {
             list = [];
@@ -2690,11 +3240,11 @@ async function renderHistoryDrawers() {
             miniContainer.innerHTML = '<div class="empty-history-note">No recent analyses</div>';
         } else {
             miniContainer.innerHTML = list.slice(0, 5).map(item => `
-                <div class="history-mini-item" onclick="loadFromHistory('${item._meta?.video_id}')">
-                    <img src="${item._meta?.thumbnail_url || ''}" class="history-thumb-mini" alt="Thumb" onerror="this.src='/static/logo.svg'">
+                <div class="history-mini-item" onclick="loadFromHistory('${escapeJsString(item._meta?.video_id || '')}')">
+                    <img src="${escapeHtml(item._meta?.thumbnail_url || '')}" class="history-thumb-mini" alt="Thumb" onerror="this.src='/static/logo.svg'">
                     <div class="history-meta-mini">
                         <div class="history-title-mini">${escapeHtml(item._meta?.title || 'Video')}</div>
-                        <div class="history-time-mini">${item._meta?.duration || ''}</div>
+                        <div class="history-time-mini">${escapeHtml(item._meta?.duration || '')}</div>
                     </div>
                 </div>
             `).join('');
@@ -2706,15 +3256,20 @@ async function renderHistoryDrawers() {
         if (!list.length) {
             drawerContainer.innerHTML = '<div class="empty-history-note">No saved analyses yet.</div>';
         } else {
-            drawerContainer.innerHTML = list.map(item => `
-                <div class="history-drawer-item" onclick="loadFromHistory('${item._meta?.video_id}'); toggleHistoryDrawer();">
-                    <img src="${item._meta?.thumbnail_url || ''}" class="drawer-thumb" alt="Thumb" onerror="this.src='/static/logo.svg'">
-                    <div class="drawer-meta">
-                        <div class="drawer-title">${escapeHtml(item._meta?.title || 'Video')}</div>
-                        <div class="drawer-sub">${escapeHtml(item._meta?.author || '')} • ${item._meta?.duration || ''}</div>
+            drawerContainer.innerHTML = list.map(item => {
+                const vid = item._meta?.video_id || '';
+                const hid = item._history_id || '';
+                return `
+                    <div class="history-drawer-item" onclick="loadFromHistory('${escapeJsString(vid)}'); toggleHistoryDrawer();">
+                        <img src="${escapeHtml(item._meta?.thumbnail_url || '')}" class="drawer-thumb" alt="Thumb" onerror="this.src='/static/logo.svg'">
+                        <div class="drawer-meta" style="flex:1; min-width:0;">
+                            <div class="drawer-title">${escapeHtml(item._meta?.title || 'Video')}</div>
+                            <div class="drawer-sub">${escapeHtml(item._meta?.author || '')} • ${escapeHtml(item._meta?.duration || '')}</div>
+                        </div>
+                        <button type="button" onclick="deleteHistoryOrDossierItem('${escapeJsString(vid)}', '${escapeJsString(hid)}', event)" title="Delete item" style="background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.3); color:#fca5a5; border-radius:6px; padding:4px 7px; font-size:11px; cursor:pointer;">🗑️</button>
                     </div>
-                </div>
-            `).join('');
+                `;
+            }).join('');
         }
     }
 }
@@ -2722,33 +3277,33 @@ async function renderHistoryDrawers() {
 async function loadFromHistory(videoId) {
     if (!videoId) return;
     try {
-        // 1. Try local memory / cache first
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-            const list = JSON.parse(raw);
-            const match = list.find(item => item._meta?.video_id === videoId);
-            if (match && match.video_overview) {
-                currentAnalysis = match;
-                renderDashboard(match);
-                showScreen('dashboard');
-                showToast('✓ Loaded analysis from session history!', 'success');
-                return;
-            }
-        }
-
-        // 2. Fetch full dossier from server database
-        showToast('⏳ Retrieving full video intelligence dossier...', 'info');
+        // Always verify server ownership/access before serving any dossier
+        showToast('⏳ Verifying access & retrieving video intelligence dossier...', 'info');
         const res = await fetch(`/api/analysis/${encodeURIComponent(videoId)}`);
         if (res.ok) {
             const fullData = await res.json();
             currentAnalysis = fullData;
+            saveToHistory(fullData);
             renderDashboard(fullData);
             showScreen('dashboard');
-            showToast('✓ Restored analysis from database!', 'success');
+            showToast('✓ Loaded dossier!', 'success');
+            return;
+        }
+        if (res.status === 403) {
+            // Remove unauthorized item from local storage if present
+            try {
+                const key = getHistoryStorageKey();
+                const raw = localStorage.getItem(key);
+                if (raw) {
+                    const filtered = JSON.parse(raw).filter(i => i._meta?.video_id !== videoId);
+                    localStorage.setItem(key, JSON.stringify(filtered));
+                }
+            } catch (e) {}
+            showToast('❌ Access denied: This dossier is private.', 'error');
             return;
         }
 
-        // 3. If not cached, launch analysis
+        // If not cached on server, launch analysis
         showToast('Re-analyzing video...', 'info');
         startAnalysis(`https://www.youtube.com/watch?v=${videoId}`);
 
@@ -2907,10 +3462,16 @@ function exportTranscriptCSV() {
     showToast('✓ Transcript CSV downloaded!', 'success');
 }
 
-// ===== Shareable Public Dossier & Virality =====
+// ===== Shareable Dossier (Private-by-Default Token-Gated) & Deletion Controls =====
+let currentShareState = { is_public: false, share_token: null, share_url: '' };
+
 function getShareableDossierUrl() {
+    if (currentShareState && currentShareState.share_url) return currentShareState.share_url;
     if (!currentAnalysis) return window.location.origin;
     const videoId = currentAnalysis._meta?.video_id || '';
+    if (currentShareState && currentShareState.share_token && videoId) {
+        return `${window.location.origin}/v/${videoId}?token=${encodeURIComponent(currentShareState.share_token)}`;
+    }
     return videoId ? `${window.location.origin}/v/${videoId}` : window.location.href;
 }
 
@@ -2919,23 +3480,39 @@ function shareDossier(btn = null) {
         showToast('Please analyze a video first to share its dossier.', 'warning');
         return;
     }
-    const shareUrl = getShareableDossierUrl();
-    copyWithFeedback(shareUrl, btn, 'Public dossier link copied to clipboard!');
     openShareModal();
 }
 
-function openShareModal() {
+function _renderShareModalState(state) {
+    currentShareState = state || { is_public: false, share_token: null, share_url: '' };
+    const hasLink = Boolean(currentShareState.share_token || currentShareState.is_public);
+    const badge = document.getElementById('shareStatusBadge');
+    const urlBox = document.getElementById('shareUrlBox');
+    const urlInput = document.getElementById('shareModalUrlInput');
+    const socialSec = document.getElementById('shareSocialSection');
+    const btnEnable = document.getElementById('btnEnableShareLink');
+    const btnRevoke = document.getElementById('btnRevokeShareLink');
+
+    if (badge) {
+        badge.textContent = hasLink ? '🌐 Shared via Secret Link' : '🔒 Private (Only You)';
+        badge.style.color = hasLink ? '#22C55E' : '#A1A1AA';
+    }
+    if (urlBox) urlBox.style.display = hasLink ? 'flex' : 'none';
+    if (socialSec) socialSec.style.display = hasLink ? 'block' : 'none';
+    if (btnRevoke) btnRevoke.style.display = hasLink ? 'inline-flex' : 'none';
+    if (btnEnable) btnEnable.textContent = hasLink ? '🔄 Regenerate Share Link' : '🔗 Create / Enable Share Link';
+    if (urlInput) {
+        urlInput.value = hasLink ? (currentShareState.share_url || getShareableDossierUrl()) : '';
+    }
+}
+
+async function openShareModal() {
     if (!currentAnalysis) return;
     const modal = document.getElementById('shareModal');
     if (!modal) return;
 
     const meta = currentAnalysis._meta || {};
     const title = meta.title || 'Video Dossier';
-    const shareUrl = getShareableDossierUrl();
-
-    const input = document.getElementById('shareModalUrlInput');
-    if (input) input.value = shareUrl;
-
     const sub = document.getElementById('shareModalSubtitle');
     if (sub) sub.textContent = title;
 
@@ -2944,7 +3521,167 @@ function openShareModal() {
         nativeRow.style.display = navigator.share ? 'block' : 'none';
     }
 
+    _renderShareModalState({ is_public: false, share_token: null, share_url: '' });
     modal.classList.add('open');
+
+    const videoId = meta.video_id;
+    if (videoId) {
+        try {
+            const res = await fetch(`/api/dossier/${encodeURIComponent(videoId)}/share`);
+            if (res.ok) {
+                const data = await res.json();
+                const fullUrl = data.share_url || (data.share_token ? `${window.location.origin}/v/${videoId}?token=${encodeURIComponent(data.share_token)}` : '');
+                _renderShareModalState({
+                    is_public: Boolean(data.is_public),
+                    share_token: data.share_token || null,
+                    share_url: fullUrl
+                });
+            }
+        } catch (e) {}
+    }
+}
+
+async function toggleDossierShare(enabled = true) {
+    const videoId = currentAnalysis?._meta?.video_id;
+    if (!videoId) return;
+    const regenerate = Boolean(currentShareState && currentShareState.share_token);
+    try {
+        const res = await fetch(`/api/dossier/${encodeURIComponent(videoId)}/share`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: Boolean(enabled), public_listing: false, regenerate })
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+            showToast(data.error || 'Unable to update sharing settings.', 'error');
+            return;
+        }
+        const fullUrl = data.share_url || (data.share_token ? `${window.location.origin}/v/${videoId}?token=${encodeURIComponent(data.share_token)}` : '');
+        _renderShareModalState({
+            is_public: Boolean(data.is_public),
+            share_token: data.share_token || null,
+            share_url: fullUrl
+        });
+        if (fullUrl) {
+            copyWithFeedback(fullUrl, null, 'Private share link enabled & copied!');
+        }
+    } catch (e) {
+        showToast('Share update failed: ' + e.message, 'error');
+    }
+}
+
+async function revokeDossierShare() {
+    const videoId = currentAnalysis?._meta?.video_id;
+    if (!videoId) return;
+    try {
+        const res = await fetch(`/api/dossier/${encodeURIComponent(videoId)}/share`, {
+            method: 'DELETE'
+        });
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            showToast(data.error || 'Failed to revoke share link.', 'error');
+            return;
+        }
+        _renderShareModalState({ is_public: false, share_token: null, share_url: '' });
+        showToast('✓ Share link revoked. Dossier is now private.', 'success');
+    } catch (e) {
+        showToast('Revoke failed: ' + e.message, 'error');
+    }
+}
+
+async function deleteCurrentDossier() {
+    const videoId = currentAnalysis?._meta?.video_id;
+    if (!videoId) return;
+    if (!confirm('Permanently delete this dossier from your account?')) return;
+    try {
+        const res = await fetch(`/api/dossier/${encodeURIComponent(videoId)}`, { method: 'DELETE' });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            showToast(err.error || 'Failed to delete dossier.', 'error');
+            return;
+        }
+        try {
+            const key = getHistoryStorageKey();
+            const raw = localStorage.getItem(key);
+            if (raw) {
+                const filtered = JSON.parse(raw).filter(i => i._meta?.video_id !== videoId);
+                localStorage.setItem(key, JSON.stringify(filtered));
+            }
+        } catch (e) {}
+        currentAnalysis = null;
+        renderHistoryDrawers();
+        showScreen('landing');
+        showToast('✓ Dossier deleted.', 'success');
+    } catch (e) {
+        showToast('Deletion failed: ' + e.message, 'error');
+    }
+}
+
+async function deleteHistoryOrDossierItem(videoId, historyId, event) {
+    if (event) event.stopPropagation();
+    if (!confirm('Delete this saved item from your history?')) return;
+    try {
+        if (historyId) {
+            await fetch(`/api/history/${encodeURIComponent(historyId)}`, { method: 'DELETE' });
+        }
+        if (videoId) {
+            await fetch(`/api/dossier/${encodeURIComponent(videoId)}`, { method: 'DELETE' });
+            try {
+                const key = getHistoryStorageKey();
+                const raw = localStorage.getItem(key);
+                if (raw) {
+                    const filtered = JSON.parse(raw).filter(i => i._meta?.video_id !== videoId);
+                    localStorage.setItem(key, JSON.stringify(filtered));
+                }
+            } catch (e) {}
+        }
+        renderHistoryDrawers();
+        showToast('✓ History item deleted.', 'success');
+    } catch (e) {
+        showToast('Delete failed: ' + e.message, 'error');
+    }
+}
+
+function openPrivacyDataModal() {
+    const modal = document.getElementById('privacyDataModal');
+    if (modal) modal.classList.add('open');
+}
+
+function closePrivacyDataModal() {
+    const modal = document.getElementById('privacyDataModal');
+    if (modal) modal.classList.remove('open');
+}
+
+async function deleteAccountData(deleteAccount = false) {
+    const msg = deleteAccount
+        ? 'Permanently delete ALL your dossiers, history, and account? This cannot be undone.'
+        : 'Permanently delete ALL your dossiers and history?';
+    if (!confirm(msg)) return;
+    try {
+        const res = await fetch('/api/account/data', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ delete_account: Boolean(deleteAccount) })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            showToast(data.error || 'Failed to delete account data.', 'error');
+            return;
+        }
+        clearUserLocalHistory(true);
+        currentAnalysis = null;
+        closePrivacyDataModal();
+        if (deleteAccount) {
+            currentUser = null;
+            updateAuthUI(null);
+        }
+        await loadUserState();
+        renderHistoryDrawers();
+        showScreen('landing');
+        showToast(deleteAccount ? '✓ Account and all personal data deleted.' : '✓ All personal dossiers and history deleted.', 'success');
+    } catch (e) {
+        showToast('Account deletion failed: ' + e.message, 'error');
+    }
 }
 
 function closeShareModal() {
@@ -3041,13 +3778,17 @@ async function checkDossierUrlOnLoad() {
     if (banner) banner.style.display = 'flex';
 
     const videoId = match[1];
+    const urlParams = new URLSearchParams(window.location.search);
+    const shareToken = urlParams.get('token') || '';
+    const tokenQs = shareToken ? `?token=${encodeURIComponent(shareToken)}` : '';
+
     hideErrors();
     showScreen('loading');
     startElapsedTimer();
-    updatePipelineStageUI(9, 'Loading public intelligence dossier');
+    updatePipelineStageUI(9, 'Loading intelligence dossier');
 
     try {
-        const res = await fetch(`/api/dossier/${encodeURIComponent(videoId)}`);
+        const res = await fetch(`/api/dossier/${encodeURIComponent(videoId)}${tokenQs}`);
         if (res.ok) {
             const data = await res.json();
             const analysis = data.analysis || data.result || (data.found ? data.data : data);
@@ -3057,9 +3798,15 @@ async function checkDossierUrlOnLoad() {
                 saveToHistory(analysis);
                 renderDashboard(analysis);
                 showScreen('dashboard');
-                showToast('✓ Loaded public intelligence dossier!', 'success');
+                showToast('✓ Loaded intelligence dossier!', 'success');
                 return;
             }
+        }
+        if (res.status === 403) {
+            stopElapsedTimer();
+            showToast('🔒 This dossier is private or the share link was revoked.', 'error');
+            showScreen('landing');
+            return;
         }
         // Fallback: If not cached yet in database, start analysis pipeline
         stopElapsedTimer();
@@ -3212,13 +3959,17 @@ function closeSupporterBanner() {
 }
 
 // ===== Auth & Quota State =====
-let currentUser = null;
 async function loadUserState() {
     try {
+        const prevUserId = currentUser?.id || null;
         const res = await fetch('/api/me');
         if (!res.ok) return;
         const data = await res.json();
         currentUser = data.user || null;
+        const nextUserId = currentUser?.id || null;
+        if (prevUserId && prevUserId !== nextUserId) {
+            clearUserLocalHistory(true);
+        }
         const quota = data.quota || data.quota_info || (data.user && data.user.quota_info);
         updateAuthUI(currentUser);
         updateQuotaUI(quota);
@@ -3233,7 +3984,9 @@ function updateAuthUI(user) {
 
     if (user && user.email) {
         const initial = (user.name || user.email || 'U')[0].toUpperCase();
-        const planBadge = user.plan === 'unlimited' ? 'Pro' : (user.plan === 'pack10' ? '₹50' : 'Free');
+        const planBadge = user.is_owner
+            ? 'Owner'
+            : (user.plan === 'pro120' ? 'Pro 120' : (user.plan === 'pack50' ? '50 Credits' : (user.plan === 'pack10' ? '10 Credits' : 'Free')));
 
         if (panel) {
             panel.innerHTML = `
@@ -3245,10 +3998,10 @@ function updateAuthUI(user) {
                         }
                         <div style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
                             <div style="font-size:12px; font-weight:600; color:var(--text-primary); text-overflow:ellipsis; overflow:hidden;">${escapeHtml(user.name || user.email)}</div>
-                            <div style="font-size:10px; color:var(--text-muted); text-transform:uppercase;">${escapeHtml(user.plan || 'Free')}</div>
+                            <div style="font-size:10px; color:var(--text-muted); text-transform:uppercase;">${escapeHtml(planBadge)}</div>
                         </div>
                     </div>
-                    <a href="/auth/logout" style="font-size:11px; color:var(--text-muted); text-decoration:none; padding:4px 6px; border-radius:4px; border:1px solid var(--border);" title="Log out">⎋</a>
+                    <a href="/auth/logout" onclick="clearUserLocalHistory(true)" style="font-size:11px; color:var(--text-muted); text-decoration:none; padding:4px 6px; border-radius:4px; border:1px solid var(--border);" title="Log out">⎋</a>
                 </div>
             `;
         }
@@ -3260,9 +4013,9 @@ function updateAuthUI(user) {
                         ? `<img src="${escapeHtml(user.avatar_url)}" style="width:26px; height:26px; border-radius:50%; object-fit:cover; border:1px solid var(--border);">`
                         : `<span style="width:26px; height:26px; border-radius:50%; background:var(--purple-primary); display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; color:#fff;">${initial}</span>`
                     }
-                    <span style="font-size:10px; padding:2px 6px; background:rgba(255,255,255,0.08); color:var(--text-secondary); border-radius:4px; font-weight:600;">${planBadge}</span>
+                    <span style="font-size:10px; padding:2px 6px; background:rgba(255,255,255,0.08); color:var(--text-secondary); border-radius:4px; font-weight:600;">${escapeHtml(planBadge)}</span>
                     ${user.is_owner ? `<a href="/admin" class="action-btn" style="text-decoration:none; padding:2px 6px; font-size:11px; color:var(--text-main); background:rgba(255,255,255,0.06); border:1px solid var(--border); font-weight:600;">Owner</a>` : ''}
-                    <a href="/auth/logout" class="action-btn" style="text-decoration:none; padding:2px 6px; font-size:11px;" title="Sign out">⎋</a>
+                    <a href="/auth/logout" onclick="clearUserLocalHistory(true)" class="action-btn" style="text-decoration:none; padding:2px 6px; font-size:11px;" title="Sign out">⎋</a>
                 </div>
             `;
         }
@@ -3313,11 +4066,11 @@ function setPricingRegion(region) {
         }
         document.querySelectorAll('.plan-price-pack10').forEach(el => el.textContent = '$2.99');
         document.querySelectorAll('.plan-price-pack50').forEach(el => el.textContent = '$3.99');
-        document.querySelectorAll('.plan-price-unlimited').forEach(el => el.textContent = '$4.99');
+        document.querySelectorAll('.plan-price-pro120').forEach(el => el.textContent = '$4.99');
         
-        document.querySelectorAll('.plan-btn-pack10').forEach(el => el.textContent = 'Upgrade $2.99 (USD)');
-        document.querySelectorAll('.plan-btn-pack50').forEach(el => el.textContent = 'Upgrade $3.99 (USD)');
-        document.querySelectorAll('.plan-btn-unlimited').forEach(el => el.textContent = 'Upgrade $4.99/mo (USD)');
+        document.querySelectorAll('.plan-btn-pack10').forEach(el => el.textContent = 'Buy 10 Credits ($2.99)');
+        document.querySelectorAll('.plan-btn-pack50').forEach(el => el.textContent = 'Buy 50 Credits ($3.99)');
+        document.querySelectorAll('.plan-btn-pro120').forEach(el => el.textContent = 'Pro 120 Credit Pack ($4.99)');
         
         const noteEl = document.getElementById('pricingPaymentMethodNote');
         if (noteEl) noteEl.innerHTML = '💳 <strong>International Checkout:</strong> Powered by Buy Me a Coffee &amp; Stripe. Accepts Global Credit Cards, Apple Pay, and Google Pay.';
@@ -3334,11 +4087,11 @@ function setPricingRegion(region) {
         }
         document.querySelectorAll('.plan-price-pack10').forEach(el => el.textContent = '₹50');
         document.querySelectorAll('.plan-price-pack50').forEach(el => el.textContent = '₹70');
-        document.querySelectorAll('.plan-price-unlimited').forEach(el => el.textContent = '₹99');
+        document.querySelectorAll('.plan-price-pro120').forEach(el => el.textContent = '₹99');
         
-        document.querySelectorAll('.plan-btn-pack10').forEach(el => el.textContent = 'Upgrade ₹50');
-        document.querySelectorAll('.plan-btn-pack50').forEach(el => el.textContent = 'Upgrade ₹70');
-        document.querySelectorAll('.plan-btn-unlimited').forEach(el => el.textContent = 'Upgrade ₹99/mo');
+        document.querySelectorAll('.plan-btn-pack10').forEach(el => el.textContent = 'Buy 10 Credits (₹50)');
+        document.querySelectorAll('.plan-btn-pack50').forEach(el => el.textContent = 'Buy 50 Credits (₹70)');
+        document.querySelectorAll('.plan-btn-pro120').forEach(el => el.textContent = 'Pro 120 Credit Pack (₹99)');
         
         const noteEl = document.getElementById('pricingPaymentMethodNote');
         if (noteEl) noteEl.innerHTML = '⚡ <strong>Domestic India Checkout:</strong> Instant activation via UPI (GPay, PhonePe, Paytm) &amp; Razorpay.';
@@ -3398,8 +4151,8 @@ async function initiatePlanPurchase(plan) {
     }
     const currency = (currentPricingRegion === 'usd') ? 'USD' : 'INR';
     const amount = (currency === 'USD')
-        ? (plan === 'pack10' ? 2.99 : (plan === 'unlimited' ? 4.99 : 3.99))
-        : (plan === 'pack10' ? 50 : (plan === 'unlimited' ? 99 : 70));
+        ? (plan === 'pack10' ? 2.99 : ((plan === 'pro120' || plan === 'unlimited') ? 4.99 : 3.99))
+        : (plan === 'pack10' ? 50 : ((plan === 'pro120' || plan === 'unlimited') ? 99 : 70));
 
     showToast(`Initiating upgrade for ${plan} (${currency === 'USD' ? '$' + amount : '₹' + amount})...`, 'info');
 
@@ -3459,16 +4212,19 @@ function updateQuotaUI(quota) {
     const totalEl = document.getElementById('quotaTotal');
     const fillEl = document.getElementById('quotaFill');
 
-    const isUnlimited = quota.limit === -1 || quota.plan === 'unlimited';
+    // Display ∞ ONLY for platform owner; non-owner accounts always have finite credits
+    const isOwnerBypass = Boolean(quota.is_owner);
+    const finiteLimit = (typeof quota.limit === 'number' && quota.limit > 0) ? quota.limit : 120;
+    const displayLimit = isOwnerBypass ? '∞' : finiteLimit;
+
     if (usedEl) usedEl.textContent = quota.used || 0;
-    if (totalEl) totalEl.textContent = isUnlimited ? '∞' : (quota.limit || 3);
+    if (totalEl) totalEl.textContent = displayLimit;
     if (fillEl) {
-        if (isUnlimited) {
+        if (isOwnerBypass) {
             fillEl.style.width = '100%';
             fillEl.style.background = 'var(--gradient-cta)';
         } else {
-            const limit = quota.limit || 3;
-            const pct = Math.min(100, Math.round(((quota.used || 0) / limit) * 100));
+            const pct = Math.min(100, Math.round(((quota.used || 0) / Math.max(1, finiteLimit)) * 100));
             fillEl.style.width = pct + '%';
             if (pct >= 100) fillEl.style.background = 'var(--error)';
             else fillEl.style.background = 'var(--purple-primary)';
@@ -3578,29 +4334,17 @@ async function generateCodes() {
     }
 }
 
-// ===== Specialized Intelligence Workflows =====
-let currentIntelligenceWorkflow = 'academic';
-
-function switchIntelligenceWorkflow(workflow) {
-    currentIntelligenceWorkflow = workflow;
-    document.querySelectorAll('.workflow-pill-btn').forEach(b => b.classList.remove('active'));
-    const activeBtn = document.getElementById('wfBtn' + workflow.charAt(0).toUpperCase() + workflow.slice(1));
-    if (activeBtn) activeBtn.classList.add('active');
-
-    if (workflow === 'academic') {
-        switchMainMode('learn');
-        showToast('🎓 Switched to Academic Intelligence: Prioritizing Concept Notes, Definitions & Bloom\'s Revision');
-    } else if (workflow === 'business') {
-        switchMainMode('understand');
-        showToast('💼 Switched to Business Intelligence: Prioritizing Executive Thesis, Takeaways & Claim Radar');
-    } else if (workflow === 'personal') {
-        switchMainMode('create');
-        showToast('⚡ Switched to Personal Learning: Prioritizing Actionable Daily Protocols & Habit Steps');
-    }
-}
-
 // ===== Interactive Evidence Confidence Inspector =====
 let activeInspectorItem = null;
+
+function _normalizeConfidencePercent(rawConf) {
+    if (rawConf === null || rawConf === undefined || rawConf === '') return null;
+    const num = typeof rawConf === 'number' ? rawConf : parseFloat(String(rawConf));
+    if (isNaN(num)) return null;
+    if (num >= 0 && num <= 1) return Math.round(num * 100);
+    if (num > 1 && num <= 100) return Math.round(num);
+    return null;
+}
 
 function openEvidenceInspector(item) {
     if (!item) return;
@@ -3617,27 +4361,53 @@ function openEvidenceInspector(item) {
     const timestampText = document.getElementById('inspTimestampText');
     const speakerEl = document.getElementById('inspSpeakerText');
     const interpEl = document.getElementById('inspInterpretationText');
+    const boundaryEl = document.getElementById('inspBoundaryScore');
+    const fidelityEl = document.getElementById('inspFidelityScore');
+    const attrEl = document.getElementById('inspAttributionScore');
 
-    const statement = item.statement || item.claim || item.title || item.text || 'Extracted intelligence takeaway';
-    const timestamp = item.timestamp || '00:00';
+    const statement = item.statement || item.claim || item.title || item.text || 'Extracted statement';
+    const timestamp = item.timestamp || 'N/A';
     const sec = item.seconds !== undefined ? item.seconds : parseTimestampToSeconds(timestamp);
-    const conf = item.confidence || item.confidence_score || 94;
-    const speaker = item.speaker || currentAnalysis?._meta?.author || 'Speaker';
-    const excerpt = item.quote || item.evidence || item.transcript_excerpt || statement;
-    const isVerified = item.verified !== false && item.status !== 'unverified';
+    const rawConf = (item.confidence_score !== undefined && item.confidence_score !== null)
+        ? item.confidence_score
+        : item.confidence;
+    const confPct = _normalizeConfidencePercent(rawConf);
+    const speaker = item.speaker || currentAnalysis?._meta?.author || 'N/A';
+    const excerpt = item.transcript_excerpt || item.source_excerpt || item.quote || item.evidence || '';
+    const gStatus = (item.grounding_status || '').toUpperCase();
+    const isVerified = gStatus === 'VERIFIED' || (item.verified === true && !item.flagged && !gStatus);
+    const isNoTranscript = gStatus === 'UNVERIFIED_NO_TRANSCRIPT';
+    const isUngrounded = gStatus === 'UNGROUNDED' || item.verified === false || item.flagged === true;
 
     if (statusEl) {
-        statusEl.textContent = isVerified ? '✓ Verified (100% Boundary)' : '🔍 Grounded Synthesis';
-        statusEl.style.color = isVerified ? '#22c55e' : '#eab308';
+        if (isVerified) {
+            statusEl.textContent = '✓ VERIFIED';
+            statusEl.style.color = '#22c55e';
+        } else if (isNoTranscript) {
+            statusEl.textContent = '⚠ UNVERIFIED_NO_TRANSCRIPT';
+            statusEl.style.color = '#eab308';
+        } else if (isUngrounded) {
+            statusEl.textContent = '⚠ UNGROUNDED';
+            statusEl.style.color = '#ef4444';
+        } else {
+            statusEl.textContent = '○ UNVERIFIED';
+            statusEl.style.color = '#a1a1aa';
+        }
     }
-    if (confEl) confEl.textContent = `${conf}% Confidence`;
-    if (tierEl) tierEl.textContent = item.tier || 'Factual Claim';
+    if (confEl) confEl.textContent = confPct !== null ? `${confPct}% Confidence` : 'N/A';
+    if (tierEl) tierEl.textContent = item.tier || item.type || 'Evidence';
     if (titleEl) titleEl.textContent = statement.length > 60 ? statement.slice(0, 60) + '...' : statement;
-    if (transcriptEl) transcriptEl.textContent = `"${excerpt}"`;
+    if (transcriptEl) {
+        transcriptEl.textContent = excerpt ? `"${excerpt}"` : 'No matching spoken transcript excerpt available.';
+    }
     if (timestampText) timestampText.textContent = timestamp;
     if (timestampBtn) timestampBtn.onclick = () => { jumpToSecond(sec); closeEvidenceInspector(); };
-    if (speakerEl) speakerEl.textContent = `Attributed: ${speaker}`;
+    if (speakerEl) speakerEl.textContent = `Speaker: ${speaker}`;
     if (interpEl) interpEl.textContent = item.explanation || item.significance || item.interpretation || statement;
+
+    if (boundaryEl) boundaryEl.textContent = isVerified ? (confPct !== null ? `${confPct}%` : 'Verified') : (isUngrounded || isNoTranscript ? 'Unverified' : 'N/A');
+    if (fidelityEl) fidelityEl.textContent = gStatus || (isVerified ? 'VERIFIED' : 'UNGROUNDED');
+    if (attrEl) attrEl.textContent = item.speaker_verified ? 'Verified' : (speaker !== 'N/A' ? 'Attributed' : 'N/A');
 
     modal.classList.add('active');
 }

@@ -27,6 +27,7 @@ TIER_DURATION_LIMITS = {
     'free': 90 * 60,        # 5,400 seconds (90 mins)
     'pack10': None,         # Unlimited
     'pack50': None,         # Unlimited
+    'pro120': None,         # Unlimited
     'unlimited': None       # Unlimited
 }
 
@@ -37,6 +38,7 @@ TIER_RATE_LIMITS = {
     'free': 60,             # 60 req/min
     'pack10': 120,          # 120 req/min
     'pack50': 180,          # 180 req/min
+    'pro120': 240,          # 240 req/min
     'unlimited': 300        # 300 req/min
 }
 
@@ -104,6 +106,7 @@ def calculate_credit_cost(duration=None, tier: str = "standard", complexity: str
         'guest': 1.0,
         'pack10': 1.0,
         'pack50': 1.0,
+        'pro120': 1.0,
         'unlimited': 1.0,
         'pro': 1.5,
         'deep': 1.5,

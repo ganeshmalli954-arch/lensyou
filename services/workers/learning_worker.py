@@ -18,9 +18,23 @@ def run_learning_worker(
     start_t = time.time()
 
     try:
-        learning = {}
-        if raw_analysis and isinstance(raw_analysis, dict):
-            learning = raw_analysis.get("learning", {})
+        if (
+            not raw_analysis
+            or not isinstance(raw_analysis, dict)
+            or "error" in raw_analysis
+            or raw_analysis.get("_ai_failed")
+        ):
+            return WorkerResult(
+                module="learning",
+                success=False,
+                error="Learning material unavailable (upstream AI analysis failed)",
+                is_essential=False,
+                execution_time=time.time() - start_t
+            )
+
+        learning = raw_analysis.get("learning") or {}
+        if not isinstance(learning, dict):
+            learning = {}
 
         key_definitions = learning.get("key_definitions", [])
         study_notes = learning.get("study_notes", [])

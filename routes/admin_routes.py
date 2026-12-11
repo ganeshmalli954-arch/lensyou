@@ -405,9 +405,12 @@ def admin_update_user_plan(user_id):
     if not plan:
         return jsonify({'error': 'Plan is required'}), 400
 
-    from services.auth_service import PLAN_QUOTAS
+    from services.auth_service import PLAN_QUOTAS, LEGACY_UNLIMITED_CREDIT_CAP
     if quota_limit is None:
-        quota_limit = PLAN_QUOTAS.get(plan, 5)
+        if plan == 'pro120':
+            quota_limit = LEGACY_UNLIMITED_CREDIT_CAP
+        else:
+            quota_limit = PLAN_QUOTAS.get(plan, 5)
     else:
         try:
             quota_limit = int(quota_limit)

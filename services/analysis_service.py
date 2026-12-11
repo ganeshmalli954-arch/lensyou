@@ -414,45 +414,39 @@ def _ensure_complete_schema(data: dict, duration_str: str, video_title: str, aut
     ov.setdefault("title", video_title or "YouTube Video")
     ov.setdefault("channel", author_name or "Content Creator")
     ov.setdefault("estimated_duration", duration_str or "N/A")
-    ov.setdefault("content_type", "Podcast")
-    ov.setdefault("content_type_confidence", 92)
-    ov.setdefault("category", "Technology")
-    ov.setdefault("visual_style", "Presentation")
-    ov.setdefault("overall_tone", "Informative")
-    ov.setdefault("sentiment_label", "Positive")
-    ov.setdefault("target_audience", "General audience")
-    ov.setdefault("summary", "Executive summary unavailable.")
+    ov.setdefault("content_type", data.get("content_type") or None)
+    ov.setdefault("content_type_confidence", None)
+    ov.setdefault("category", None)
+    ov.setdefault("visual_style", None)
+    ov.setdefault("overall_tone", None)
+    ov.setdefault("sentiment_label", None)
+    ov.setdefault("target_audience", None)
+    ov.setdefault("summary", "")
 
     m = data.setdefault("metrics", {})
     m.setdefault("duration", duration_str or "N/A")
-    m.setdefault("topics_count", len(data.get("topics", [])) or 6)
-    m.setdefault("chapters_count", len(data.get("chapters", [])) or 5)
-    m.setdefault("key_points_count", len(data.get("key_takeaways", [])) or 8)
-    m.setdefault("claims_count", len(data.get("claims", [])) or 10)
-    m.setdefault("sentiment", "Positive (82%)")
-    m.setdefault("quality_score", 8.8)
-    m.setdefault("information_density", 8.5)
-    m.setdefault("clarity_score", 9.0)
-    m.setdefault("depth_score", 8.4)
-    m.setdefault("engagement_score", 8.7)
-    
+    m.setdefault("topics_count", len(data.get("topics", [])))
+    m.setdefault("chapters_count", len(data.get("chapters", [])))
+    m.setdefault("key_points_count", len(data.get("key_takeaways", [])))
+    m.setdefault("claims_count", len(data.get("claims", [])))
+    m.setdefault("sentiment", None)
+    m.setdefault("quality_score", None)
+    m.setdefault("information_density", None)
+    m.setdefault("clarity_score", None)
+    m.setdefault("depth_score", None)
+    m.setdefault("engagement_score", None)
+
+    if not isinstance(data.get("quality_scorecard"), dict):
+        data["quality_scorecard"] = {}
+
     if not data.get("engagement_curve"):
-        data["engagement_curve"] = [
-            {"time": "00:00", "seconds": 0, "score": 68, "highlight": "Intro"},
-            {"time": "05:00", "seconds": 300, "score": 82, "highlight": "Core"}
-        ]
-        
+        data["engagement_curve"] = []
+
     cb = data.setdefault("copilot_briefing", {})
-    cb.setdefault("fact_check_score", 90)
-    cb.setdefault("key_tension", "Balanced exploration of core claims.")
+    cb.setdefault("fact_check_score", None)
+    cb.setdefault("key_tension", "")
     if not cb.get("precomputed_qa"):
-        cb["precomputed_qa"] = [
-            {
-                "question": "What is the primary breakthrough or thesis?",
-                "answer": f"The video explores foundational mechanisms and actionable principles of {video_title}.",
-                "timestamp": "01:00"
-            }
-        ]
+        cb["precomputed_qa"] = []
     return data
 
 def _sanitize_and_bound_timestamps(data: dict, duration_str: str) -> dict:
@@ -545,7 +539,13 @@ def run_videolens_analysis(segments: list, duration_str: str, video_title: str, 
 
     response = call_gemini_with_fallback(prompt, response_mime_type="application/json", key_pool=key_pool, is_paid=is_paid)
     data = safe_json_parse(response.text)
+    if not isinstance(data, dict) or "error" in data:
+        err_detail = data.get("error", "AI returned invalid or empty JSON") if isinstance(data, dict) else "AI returned invalid JSON"
+        raise ValueError(f"AI JSON extraction failed: {err_detail}")
     data = sanitize_data_strings(data)
+    ov_raw = data.get("video_overview") if isinstance(data, dict) else None
+    if not isinstance(ov_raw, dict) or not str(ov_raw.get("summary") or "").strip():
+        raise ValueError("AI analysis failed: missing or empty video_overview.summary")
     data = _ensure_complete_schema(data, duration_str, video_title, author_name)
     data["_is_premium"] = is_paid
     data["_model_used"] = getattr(response, "used_model", "Gemini 3.6 Flash")

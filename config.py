@@ -23,7 +23,8 @@ PLANS = {
     'free': {'label': 'Free', 'quota': 5, 'price': 0, 'price_display': 'Free', 'price_usd': 0, 'price_display_usd': 'Free'},
     'pack10': {'label': '10-Video Pack', 'quota_grant': 10, 'price': 50, 'price_display': '₹50', 'price_usd': 2.99, 'price_display_usd': '$2.99'},
     'pack50': {'label': '50-Video Pack', 'quota_grant': 50, 'price': 70, 'price_display': '₹70', 'price_usd': 3.99, 'price_display_usd': '$3.99'},
-    'unlimited': {'label': 'Unlimited', 'quota_grant': -1, 'price': 99, 'price_display': '₹99/mo', 'price_usd': 4.99, 'price_display_usd': '$4.99/mo'},
+    'pro120': {'label': 'Pro 120 Credit Pack', 'quota_grant': 120, 'credits': 120, 'price': 99, 'price_display': '₹99', 'price_usd': 4.99, 'price_display_usd': '$4.99'},
+    'unlimited': {'label': 'Unlimited', 'quota_grant': -1, 'price': 99, 'price_display': '₹99/mo', 'price_usd': 4.99, 'price_display_usd': '$4.99/mo', 'is_legacy': True, 'hidden_from_ui': True},
 }
 
 def get_bmc_url() -> str:
